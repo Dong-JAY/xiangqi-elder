@@ -421,6 +421,32 @@
   }
 
   /**
+   * 常驻说明条：告诉玩家"现在在跟谁下"。
+   *
+   * 为什么不用状态条：状态条会被"轮到X方走子""引擎思考中"这些高频消息覆盖。
+   * 之前我就是用状态条播这句，实测 0.9 秒后就被"轮到黑方走子"顶掉了，
+   * 玩家根本不知道自己是在跟哪个水平的自己下 —— 这个功能就白做了。
+   * "跟谁下"是整局的背景信息，必须一直挂着。
+   */
+  Elder.showPastBanner = function (when, level) {
+    var el = document.getElementById('elder-past-banner');
+    if (!el) return;
+    el.innerHTML = '正在跟<strong>' + when + '</strong>的你下 · 第 <strong>' +
+      level + '</strong> 档（' + (levelLabel(level)) + '）';
+    el.classList.remove('hide');
+  };
+
+  Elder.hidePastBanner = function () {
+    var el = document.getElementById('elder-past-banner');
+    if (el) el.classList.add('hide');
+  };
+
+  function levelLabel(level) {
+    var names = { 1: '入门', 2: '初级', 3: '中级', 4: '高级', 5: '大师', 6: '宗师' };
+    return names[level] || ('第 ' + level + ' 档');
+  }
+
+  /**
    * 「挑战过去的自己」：用最早那一局的难度档位与执子方，开一局新棋。
    *
    * 为什么取「时间最靠前」而不是「上一局」：这个功能的价值在对比，
@@ -446,17 +472,8 @@
 
       if (typeof onStart === 'function') onStart();
       if (global.onGameStart) global.onGameStart('pve', side, level);
-
-      /*
-       * 这句话必须延后一拍再说。
-       * 开局流程会立刻把状态条改成「正在准备引擎…」「轮到…走子」，
-       * 同步调用会被当场覆盖 —— 实测过：点完按钮状态条只剩「轮到黑方走子。」，
-       * 用户根本不知道自己是在跟哪个水平的自己下，这个功能就白做了。
-       * 也不设 autoHide：让它一直挂着，直到引擎走出第一步才被替换。
-       */
-      setTimeout(function () {
-        Elder.setStatus('在跟' + when + '的你下（第 ' + level + ' 档）');
-      }, 900);
+      // 开局流程会重排状态条，所以说明条放在 onGameStart 之后设置
+      Elder.showPastBanner(when, level);
 
       return { level: level, side: side, time: oldest.time };
     }).catch(function () {

@@ -90,6 +90,7 @@
         loadPromise: null,
         loadResolve: null,
         loadReject: null,
+        blobTried: false, // 是否已经用 Blob 方式重试过（只试一次，避免死循环）
         pending: {}      // seq -> {resolve, reject, timer}
       };
     }
@@ -112,25 +113,99 @@
   // Worker 生命周期
   // ---------------------------------------------------------------------------
 
+  /*
+   * ⚠️ Worker 被「跨源隔离」拒绝 —— 线上瘫痪过第三次，必读
+   *
+   * 背景：4~6 档的 Pikafish 是 pthread 构建（-sPTHREAD_POOL_SIZE），必须有
+   * SharedArrayBuffer，必须有 COOP+COEP 跨源隔离。而 GitHub Pages 不能发送
+   * 自定义响应头，隔离只能由 sw.js 合成导航响应来注入。
+   *
+   * 症状：一旦隔离生效（crossOriginIsolated === true）且文档由 SW 服务，
+   * `new Worker('js/engines/wukong/wukong.worker.js')` 会在 **3 毫秒内**
+   * 触发 error，ErrorEvent 的 message / filename 全是空字符串 ——
+   * 连网络请求都没发出去。界面表现为「引擎加载失败：引擎 Worker 出错」，
+   * 电脑一步不走。
+   *
+   * 试过但没用的办法：给子资源补 Cross-Origin-Resource-Policy: same-origin。
+   * 实测该头确实到达浏览器（fetch 能读到），Worker 仍然被拒。
+   *
+   * 有效的办法：把脚本内容取下来，importScripts 的相对路径重写成绝对 URL，
+   * 装进 Blob 再建 Worker。Blob URL 被视为同源，COEP 直接放行 ——
+   * 线上实测 74ms 就回 READY。
+   *
+   * 策略：先直连（本地开发、无隔离环境走这条，零额外开销）。
+   * 直连「秒失败且没有任何错误信息」= 被策略拒绝，此时才改用 Blob 重试一次。
+   * 这个判据不会误伤真正的脚本报错 —— 那种一定有 message。
+   */
+  var BOOT_REJECT_MS = 1500;
+
+  /** 把源码里 importScripts 的相对路径改成基于 base 的绝对路径 */
+  function rewriteImportScripts(src, base) {
+    return src.replace(/importScripts\s*\(([^)]*)\)/g, function (whole, args) {
+      var parts = args.split(',').map(function (raw) {
+        var path = raw.trim().replace(/^['"]|['"]$/g, '');
+        if (!path || /^(https?:|blob:|data:)/i.test(path)) return JSON.stringify(path);
+        return JSON.stringify(new URL(path, base).href);
+      });
+      return 'importScripts(' + parts.join(', ') + ')';
+    });
+  }
+
   function spawn(engineId) {
     var runtime = runtimeOf(engineId);
     var meta = ENGINES[engineId];
     if (!meta) throw new Error('未知引擎: ' + engineId);
 
-    var worker = new Worker(meta.workerUrl);
-    runtime.worker = worker;
     runtime.ready = false;
     runtime.loadPromise = new Promise(function (resolve, reject) {
       runtime.loadResolve = resolve;
       runtime.loadReject = reject;
     });
 
+    attachWorker(engineId, meta, meta.workerUrl, false);
+    return runtime;
+  }
+
+  /**
+   * 用给定 URL 拉起 Worker 并接好事件。
+   * viaBlob=true 表示这已经是兜底路径，失败时不再重试。
+   */
+  function attachWorker(engineId, meta, url, viaBlob) {
+    var runtime = runtimeOf(engineId);
+    var startedAt = Date.now();
+    var worker;
+
+    try {
+      worker = new Worker(url);
+    } catch (err) {
+      if (!viaBlob) {
+        bootViaBlob(engineId, meta);
+        return;
+      }
+      failLoad(engineId, '引擎 Worker 无法创建：' + (err && err.message));
+      return;
+    }
+
+    runtime.worker = worker;
+
     worker.onmessage = function (event) {
       handleMessage(engineId, event.data);
     };
 
     worker.onerror = function (event) {
-      var message = (event && event.message) ? event.message : '引擎 Worker 出错';
+      var message = (event && event.message) ? event.message : '';
+      var elapsed = Date.now() - startedAt;
+
+      /*
+       * ① 秒失败 + 没有任何错误信息 = 被隔离策略拒绝（不是脚本内部报错）。
+       *    换 Blob 再拉起一次。只试一次，避免无限循环。
+       */
+      if (!viaBlob && !message && !runtime.ready && elapsed < BOOT_REJECT_MS) {
+        bootViaBlob(engineId, meta);
+        return;
+      }
+
+      var readable = message || '引擎 Worker 出错';
       /*
        * ⚠️ 曾经的死锁：这里只调 failLoad，而 failLoad 开头有一句
        * `if (runtime.ready) return;` —— Worker 在**就绪之后**崩溃时它直接返回，
@@ -142,21 +217,63 @@
        * 让下一次 load 重新拉起一个干净的。
        */
       if (runtime.ready) {
-        emit('onError', { engine: engineId, message: message });
-        settleAll(runtime, new Error(message));
+        emit('onError', { engine: engineId, message: readable });
+        settleAll(runtime, new Error(readable));
         unload(engineId);
         return;
       }
-      failLoad(engineId, message);
+      failLoad(engineId, readable);
     };
 
     // 兜底：长时间没就绪就判失败，避免界面无限等待
+    if (runtime.loadTimer) {
+      clearTimeout(runtime.loadTimer);
+      runtime.loadTimer = null;
+    }
     runtime.loadTimer = setTimeout(function () {
       failLoad(engineId, '引擎加载超时（' + Math.round(LOAD_TIMEOUT_MS / 1000) + ' 秒未就绪）');
     }, LOAD_TIMEOUT_MS);
 
     worker.postMessage({ type: 'INIT_ENGINE' });
-    return runtime;
+  }
+
+  /**
+   * 兜底：把 Worker 脚本取回来装进 Blob 再建 Worker。
+   * 绕开「隔离文档拒绝同源 Worker 脚本」这条策略。
+   */
+  function bootViaBlob(engineId, meta) {
+    var runtime = runtimeOf(engineId);
+    if (runtime.blobTried) {
+      failLoad(engineId, '浏览器拒绝了引擎 Worker');
+      return;
+    }
+    runtime.blobTried = true;
+
+    if (runtime.worker) {
+      try { runtime.worker.terminate(); } catch (e) { /* 忽略 */ }
+      runtime.worker = null;
+    }
+    if (runtime.loadTimer) {
+      clearTimeout(runtime.loadTimer);
+      runtime.loadTimer = null;
+    }
+
+    var base = new URL(meta.workerUrl, location.href).href;
+
+    fetch(base, { credentials: 'same-origin' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.text();
+      })
+      .then(function (src) {
+        var blob = new Blob([rewriteImportScripts(src, base)], {
+          type: 'application/javascript'
+        });
+        attachWorker(engineId, meta, URL.createObjectURL(blob), true);
+      })
+      .catch(function (err) {
+        failLoad(engineId, '引擎脚本读取失败：' + (err && err.message));
+      });
   }
 
   function failLoad(engineId, message) {
@@ -290,6 +407,7 @@
     runtime.worker.terminate();
     runtime.worker = null;
     runtime.ready = false;
+    runtime.blobTried = false;
     runtime.loadPromise = null;
     runtime.loadResolve = null;
     runtime.loadReject = null;

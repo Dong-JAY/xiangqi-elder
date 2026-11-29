@@ -103,34 +103,52 @@
   }
 
   /**
-   * 直接验「引擎 Worker 能不能创建」。
+   * 验「引擎真的能用」。
    *
-   * 这一条是 2026-11-29 线上瘫痪事故的守门员：
-   * 跨源隔离由 Service Worker 合成响应注入时，同源 Worker 脚本如果没有
-   * Cross-Origin-Resource-Policy，会被 COEP 拒绝 —— 2 毫秒就报错，
-   * 且 ErrorEvent 的 message 是空字符串。
-   * 本地 server.py 用真实响应头发 COOP/COEP，所以**本地永远测不出来**，
-   * 必须在线上地址跑这个页面才会暴露。
+   * 不直接 new Worker —— 线上隔离环境下直连 Worker 脚本会被拒（3ms、message 空），
+   * 应用靠引擎桥的 Blob 兜底才起来。所以要看的是**整条加载链能否 READY**，
+   * 而不是某一种创建方式。2026-11-29 线上瘫痪那次，就是只测了「页面加载完成」
+   * 却没测「引擎能不能起来」。
    */
-  function probeWorker(w) {
+  function probeEngine(w) {
     return new Promise(function (resolve) {
       var t0 = Date.now(), done = false;
       function fin(ok, note) {
         if (done) return; done = true;
         resolve({ ok: ok, note: note, ms: Date.now() - t0 });
       }
-      var wk;
-      try { wk = new w.Worker('js/engines/wukong/wukong.worker.js'); }
-      catch (e) { return fin(false, 'new Worker 抛错：' + e.message); }
-      wk.onerror = function (ev) {
-        fin(false, 'Worker 报错：' + (ev.message || '(message 为空，典型是被 COEP 拒绝)'));
-      };
-      wk.onmessage = function (ev) {
-        if (ev.data && ev.data.type === 'READY') fin(true, 'READY');
-      };
-      wk.postMessage({ type: 'INIT_ENGINE' });
-      setTimeout(function () { fin(false, '12 秒未就绪'); }, 12000);
+      if (!w.EngineBridge || typeof w.EngineBridge.load !== 'function') {
+        return fin(false, 'EngineBridge.load 不存在');
+      }
+      w.EngineBridge.load('wukong').then(function () {
+        fin(true, 'READY');
+      }).catch(function (e) {
+        fin(false, '加载失败：' + (e && e.message));
+      });
+      setTimeout(function () { fin(false, '20 秒未就绪'); }, 20000);
     });
+  }
+
+  /**
+   * 等 iframe 稳定。
+   *
+   * sw-register.js 在首次注册后会 location.reload() 一次（拿跨源隔离头），
+   * 那会把正在被操作的 document 换掉 —— 断言全部对着旧文档跑，结果没意义。
+   * 所以要确认 contentWindow 连续一段时间没变过，再开始测。
+   */
+  async function waitFrameStable(f) {
+    var lastWin = null, stable = 0;
+    for (var i = 0; i < 80; i++) {
+      await wait(400);
+      var ww = f.contentWindow, dd = f.contentDocument;
+      if (ww && dd && dd.readyState === 'complete' && ww.Elder && ww.EngineBridge) {
+        if (ww === lastWin) { stable += 1; } else { lastWin = ww; stable = 0; }
+        if (stable >= 5) return ww;      // 连续 2 秒是同一份文档
+      } else {
+        lastWin = null; stable = 0;
+      }
+    }
+    return f.contentWindow;
   }
 
   function st(d) { return (d.getElementById('elder-status') || {}).textContent || ''; }
@@ -185,16 +203,18 @@
     } else {
       await new Promise(function (r) { if (f.contentWindow.Elder) return r(); f.onload = r; });
     }
-    await wait(1800);
+    // 等它自己完成 SW 注册后的那一次刷新，别再对着被换掉的文档做断言
+    await waitFrameStable(f);
+    await wait(600);
     var w = f.contentWindow, d = f.contentDocument;
     ok(!!w.Elder && !!w.EngineBridge, '页面与引擎桥已加载');
 
-    // ---- 0. 引擎 Worker 能不能创建（线上瘫痪过的那一条） ----
-    section('0. 引擎 Worker 可用（COEP 下的 CORP 守卫）');
-    var probe = await probeWorker(w);
-    ok(probe.ok, '引擎 Worker 能启动并回 READY' +
+    // ---- 0. 引擎真的能起来（线上瘫痪过的那一条） ----
+    section('0. 引擎可用（隔离环境下的 Worker 兜底）');
+    var probe = await probeEngine(w);
+    ok(probe.ok, '引擎能加载到 READY' +
        (probe.ok ? '（' + probe.ms + 'ms）' : ' —— ' + probe.note));
-    ok(w.crossOriginIsolated === true || w.crossOriginIsolated === false,
+    ok(typeof w.crossOriginIsolated === 'boolean',
        'crossOriginIsolated 可读（当前 ' + String(w.crossOriginIsolated) + '）');
 
     // ---- 1. 执黑开局：标签必须分清谁是谁 ----

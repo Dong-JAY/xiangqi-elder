@@ -17,11 +17,16 @@
   --color-source-ai: #78c7ff;
   --color-source-human: #f4d06f;
 
-  /* 尺寸 Token */
+  /* 尺寸 Token
+     ⚠️ --board-size 是棋盘的**宽度**，高度必须另算。
+     中国象棋是 9 条竖线 × 10 条横线（8×9 个格距，外圈各留半格）→ 宽高比 9:10。
+     拿 --board-size 当高度用，格子会被压扁、"交点"会错位，视觉上就成了
+     「棋在方框里」（国际象棋的样子）。 */
   --board-size: 600px;
+  --board-height: calc(var(--board-size) * 10 / 9);
   --board-border-size: calc(var(--board-size) / 60);
   --panel-width: min(540px, calc(100vw - 32px));
-  --panel-height: calc(var(--board-size) + (var(--board-border-size) * 6));
+  --panel-height: calc(var(--board-height) + (var(--board-border-size) * 6));
   
   /* 阴影与圆角 Token */
   --radius-card: 12px;

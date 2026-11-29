@@ -170,6 +170,18 @@
 
     if (this.selectedSq === null) {
       if (game.board[sqIndex]) {
+        /*
+         * 可选性钩子：棋盘层本身不知道"谁执哪一方"（它也给人人对战用），
+         * 所以由上层注入判断。
+         *
+         * 不加这个钩子的话，点对方棋子会**正常选中并高亮** ——
+         * 老人看到高亮以为点中了，接着点目标却毫无反应（上层静默拒绝），
+         * 结论就是"这软件坏了"。宁可一开始就不给选中，并说明原因。
+         */
+        if (this.canSelectPiece && !this.canSelectPiece(game.board[sqIndex])) {
+          if (this.onRejectSelect) this.onRejectSelect(game.board[sqIndex]);
+          return;
+        }
         this.selectedSq = sqIndex;
         this.render(game);
       }

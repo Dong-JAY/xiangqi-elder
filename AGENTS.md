@@ -33,7 +33,7 @@
 
 ```bash
 # 第 1 层：单元 + DOM（快，jsdom）
-bash test/run_tests.sh          # 期望：32 + 92 全通过
+bash test/run_tests.sh          # 期望：32 + 98 全通过
 
 # 第 2 层：真机冒烟（真浏览器 + 真 Web Worker + 真引擎）
 cd app && python server.py      # 或任意静态服务
@@ -59,6 +59,23 @@ Worker 脚本少了 `Cross-Origin-Resource-Policy` 就被拒。
 
 这就是 2026-11-29 第二次事故：本地 16 项全过，线上引擎 2 毫秒起不来。
 `smoke.html` 第 0 节是这条的守门员，**它只有在线上跑才有意义**。
+
+### 3.1.2 smoke.html 的 iframe 拿不到隔离环境
+
+在线上地址跑 smoke.html 时，iframe 里 `crossOriginIsolated` 是 **false**
+（SW 的 reload 逻辑在 iframe 里不生效，拿不到隔离头）。
+所以「smoke.html 全绿」证明的是**无隔离路径**可用，
+不等于真实用户那条「有隔离」路径可用。
+
+**隔离路径必须直接打开首页验**，判据是：
+
+```js
+self.crossOriginIsolated === true
+  && navigator.serviceWorker.controller
+  && 状态条出现「轮到黑方走子」
+```
+
+两边都要绿才算完：smoke.html 覆盖交互与文案，首页直开覆盖隔离环境下的引擎启动。
 
 ### 3.2 改完资源记得升版本号
 
@@ -96,6 +113,7 @@ Worker 脚本少了 `Cross-Origin-Resource-Policy` 就被拒。
 | 2026-11-28 | 首屏「挑战过去的自己」是死按钮 | 回调引用了从未定义的 `global.elderStartPastSelf`，永远走 else 分支 | e2e 第 9 节 11 项断言 |
 | 2026-11-29 | 「黑棋不走」 | ①执黑徽标左右颠倒 ②点对方棋子被静默拒绝且仍高亮 ③Worker 就绪后崩溃时 `failLoad` 直接 return，挂起请求永不 settle，卡满 45 秒 ④电脑走子失败留死局 | e2e 第 10、11 节；`test/smoke.html` |
 | 2026-11-29 | 线上"引擎 Worker 出错"、电脑一步不走（本地全绿） | GitHub Pages 不发 COOP/COEP，隔离由 SW 合成响应注入；SW 合成的隔离使同源子资源处于 COEP 审查下，Worker 脚本没有 CORP 头 → **2 毫秒同步失败，ErrorEvent.message 为空**。`server.py` 用真实响应头发头，所以本地永远复现不了 | `sw.js` 的 `withCorp()`；e2e 第 12 节 8 项断言；`smoke.html` 第 0 节（**必须线上跑**） |
+| 2026-11-29 | 补了 CORP 后 Worker 仍被拒（第二次尝试失败） | 实测 CORP 头确实到达浏览器（fetch 能读到），但 Worker 照样 3ms 被拒。真正被拒的是「从网络地址加载 Worker 脚本」这件事本身。同一页面里 Blob URL 建的 Worker 74ms 就 READY | `bridge.js` 的 `bootViaBlob()`：直连秒失败且 message 为空时，改走 Blob（importScripts 重写为绝对 URL）；e2e 第 13 节 6 项断言 |
 
 ## 6. 已知未做的事
 

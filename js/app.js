@@ -179,6 +179,25 @@ document.addEventListener('DOMContentLoaded', function () {
       handleHumanMove(from, to);
     }
   });
+
+  /*
+   * 让棋盘知道"哪些子现在能选"。
+   * 人机对战里只允许选自己的子；人人对战和机机对战不做限制。
+   * 不这么做的话，点对方棋子会被高亮选中，然后落子被静默拒绝 ——
+   * 玩家体验到的是"点了有反应，但棋就是不走"。
+   */
+  board.canSelectPiece = function (piece) {
+    if (!piece) return false;
+    if (gameMode !== 'pve') return true;
+    return piece.color === playerSide;
+  };
+
+  board.onRejectSelect = function () {
+    setStatus('这是电脑的棋。你执' +
+      (playerSide === COLOR_RED ? '红' : '黑') + '，你的棋在' +
+      (playerSide === COLOR_RED ? '下面' : '上面') + '那半边。');
+  };
+
   board.render(game);
 
   // -------------------------------------------------------------------------
@@ -197,12 +216,17 @@ document.addEventListener('DOMContentLoaded', function () {
     board.lastMove = null;
     lastMove = null;
     thinking = false;
+    aiFailCount = 0;
 
     if (summaryEl) summaryEl.classList.add('hide');
     board.render(game);
     updateRoleBadges();
     updateLevelBadge();
     clearStatsTable();
+
+    // 每次开局先清掉「跟过去的自己下」说明条，避免串到下一局。
+    // （挑战过去的自己会在 onGameStart 返回之后重新挂上。）
+    if (window.Elder && window.Elder.hidePastBanner) window.Elder.hidePastBanner();
 
     // 高档位依赖 pthread + SharedArrayBuffer，必须在跨源隔离环境里才能跑。
     // 静态托管下这个环境由 sw.js（Service Worker 注入 COOP/COEP）提供，
@@ -230,18 +254,29 @@ document.addEventListener('DOMContentLoaded', function () {
     var redEl = document.getElementById('red-score');
     if (!blackEl || !redEl) return;
 
+    /*
+     * 这两个徽标分别贴在**黑方那一侧**和**红方那一侧**，
+     * 所以写的是"这一侧是谁"，不是"谁先走"。
+     *
+     * ⚠️ 曾经的严重 bug：玩家执黑时写成了「黑方=AI 先手 / 红方=玩家」，
+     * 左右完全颠倒。玩家看到「玩家」贴在红方，就以为自己是红棋，
+     * 于是去点红子 —— 而那些子属于电脑，点击被静默忽略，一步都不动。
+     * 他感知到的就是「黑棋（电脑）不走」。这条错了一个字，整个功能就废了。
+     */
     if (gameMode === 'eve') {
-      blackEl.textContent = 'AI';
-      redEl.textContent = 'AI';
+      blackEl.textContent = '电脑';
+      redEl.textContent = '电脑';
     } else if (gameMode === 'pvp') {
       blackEl.textContent = '玩家';
       redEl.textContent = '玩家';
     } else if (playerSide === COLOR_RED) {
-      blackEl.textContent = 'AI';
-      redEl.textContent = '玩家';
+      // 玩家执红：黑方是电脑，红方是您
+      blackEl.textContent = '电脑';
+      redEl.textContent = '您';
     } else {
-      blackEl.textContent = 'AI 先手';
-      redEl.textContent = '玩家';
+      // 玩家执黑：黑方是您，红方是电脑（而且红方先走）
+      blackEl.textContent = '您';
+      redEl.textContent = '电脑先走';
     }
   }
 
@@ -315,8 +350,39 @@ document.addEventListener('DOMContentLoaded', function () {
       .catch(function (err) {
         thinking = false;
         if (token !== turnToken) return;
-        setStatus('引擎出错：' + err.message);
+        aiFailed(err && err.message ? err.message : '引擎没有响应');
       });
+  }
+
+  /*
+   * 电脑走子失败时的统一处理。
+   *
+   * 为什么必须有一段这样的代码：以前每个失败分支都只是 setStatus 一句然后 return，
+   * 结果就是**永久死局** —— 轮到电脑走，它走不出来，玩家又走不了（不是他的回合），
+   * 除了"重新开始"没有别的路。而对老人来说，屏幕上那句技术错误他看不懂，
+   * 他看到的只有"棋盘不动了"。
+   *
+   * 现在的策略：先自己重试两次（多数偶发失败会自愈），仍失败再给一句人话 + 明确出路。
+   */
+  var aiFailCount = 0;
+
+  function aiFailed(reason) {
+    thinking = false;
+    aiFailCount += 1;
+
+    if (aiFailCount <= 2) {
+      setStatus('电脑这步没走成，再试一次…');
+      var token = turnToken;
+      window.setTimeout(function () {
+        if (token !== turnToken) return;
+        requestAiMove();
+      }, 500);
+      return;
+    }
+
+    aiFailCount = 0;
+    // 不给技术术语。告诉他"现在该怎么办"，而不是"哪里错了"。
+    setStatus('电脑这步想不出来了（' + reason + '）。你可以点「重新开始」，或者点「悔棋」换个走法。');
   }
 
   function engineLabelForStatus() {
@@ -326,21 +392,22 @@ document.addEventListener('DOMContentLoaded', function () {
   function applyEngineMove(result) {
     var sq = game.ucciToSq(result.move);
     if (!sq) {
-      setStatus('引擎返回了无法解析的着法：' + result.move);
+      aiFailed('电脑给的走法看不懂');
       return;
     }
     // 用本地规则再校验一遍引擎给的着法。两边不一致时宁可停下并明确报错，
     // 也不能默默走一步非法棋 —— 更不能什么都不做把界面卡死。
     if (!game.isLegalMoveFull(sq.from, sq.to)) {
-      setStatus('引擎返回的着法 ' + result.move + ' 未通过本地规则校验，已停止本步。');
+      aiFailed('这一步不合规则');
       return;
     }
 
     var applied = game.applyUciMove(result.move);
     if (!applied) {
-      setStatus('着法落子失败：' + result.move);
+      aiFailed('这一步放不上去');
       return;
     }
+    aiFailCount = 0;
 
     // 落子反馈：触觉 + 音效
     if (window.Elder && window.Elder.feedbackMove) {
@@ -378,7 +445,19 @@ document.addEventListener('DOMContentLoaded', function () {
 
     var piece = game.board[from];
     if (!piece) return;
-    if (gameMode === 'pve' && piece.color !== playerSide) return;
+    if (gameMode === 'pve' && piece.color !== playerSide) {
+      /*
+       * 点了电脑的棋子。**必须给一句话**，不能静默返回。
+       * 静默是这类界面最伤的失败模式：老人点了两下没反应，结论是"这软件坏了"，
+       * 而不是"我点错边了"。顺带告诉他自己的棋在哪半边 —— 棋盘不翻转，
+       * 执黑时自己的子在上方，这个反直觉的事实必须主动说出来。
+       */
+      setStatus('这是电脑的棋。你执' +
+        (playerSide === COLOR_RED ? '红' : '黑') + '，你的棋在' +
+        (playerSide === COLOR_RED ? '下面' : '上面') + '那半边。');
+      board.clearSelection();
+      return;
+    }
     if (piece.color !== game.turn) {
       setStatus('现在轮到' + sideLabel(game.turn) + '走子。');
       board.clearSelection();

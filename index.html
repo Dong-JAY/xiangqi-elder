@@ -6,12 +6,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>老将 · 中国象棋</title>
     <link rel="icon" href="data:,">
-    <link rel="manifest" href="./manifest.json?v5">
+    <link rel="manifest" href="./manifest.json?v6">
     <meta name="theme-color" content="#f2f0e6">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="象棋">
-    <link rel="stylesheet" href="./styles/main.css?v5">
-    <link rel="stylesheet" href="./styles/elder.css?v5">
+    <link rel="stylesheet" href="./styles/main.css?v6">
+    <link rel="stylesheet" href="./styles/elder.css?v6">
 </head>
 <body>
     <div id="content">
@@ -36,6 +36,11 @@
                 <span id="red-score" class="title-counter-data">您</span>
             </div>
         </div>
+
+        <!-- 「挑战过去的自己」常驻说明条。
+             这类信息（我在跟谁下、对方什么水平）必须一直看得见，
+             不能塞进一闪而过的状态条 —— 它会被"轮到X方走子"瞬间覆盖。 -->
+        <div id="elder-past-banner" class="hide"></div>
 
         <!-- 棋盘 -->
         <div id="game-layout">
@@ -166,14 +171,14 @@
 
     </div>
 
-    <script src="./js/difficulty.js?v5"></script>
-    <script src="./js/notation.js?v5"></script>
-    <script src="./js/engines/bridge.js?v5"></script>
-    <script src="./js/xiangqi.js?v5"></script>
-    <script src="./js/xiangqiboard.js?v5"></script>
-    <script src="./js/elder.js?v5"></script>
-    <script src="./js/review.js?v5"></script>
-    <script src="./js/app.js?v5"></script>
-    <script src="./js/sw-register.js?v5"></script>
+    <script src="./js/difficulty.js?v6"></script>
+    <script src="./js/notation.js?v6"></script>
+    <script src="./js/engines/bridge.js?v6"></script>
+    <script src="./js/xiangqi.js?v6"></script>
+    <script src="./js/xiangqiboard.js?v6"></script>
+    <script src="./js/elder.js?v6"></script>
+    <script src="./js/review.js?v6"></script>
+    <script src="./js/app.js?v6"></script>
+    <script src="./js/sw-register.js?v6"></script>
 </body>
 </html>

@@ -378,9 +378,9 @@ async function main() {
    * `if (runtime.ready) return;` —— 就绪后崩溃时直接返回，
    * pending 里的搜索永不 settle，界面卡到 45 秒超时才有反应。
    */
-  ok(/runtime\.ready\)[\s\S]{0,200}settleAll\(runtime, new Error\(message\)\)/.test(bridgeSrc),
+  ok(/runtime\.ready\)[\s\S]{0,260}settleAll\(runtime, new Error\(readable\)\)/.test(bridgeSrc),
      'Worker 就绪后崩溃会 settle 挂起请求（否则静默死锁）');
-  ok(/settleAll\(runtime, new Error\(message\)\)[\s\S]{0,120}unload\(engineId\)/.test(bridgeSrc),
+  ok(/settleAll\(runtime, new Error\(readable\)\)[\s\S]{0,120}unload\(engineId\)/.test(bridgeSrc),
      'Worker 崩溃后卸载，下次 load 重新拉起');
   /*
    * 电脑走不出有效着法时，以前每个分支只 setStatus 然后 return，
@@ -423,6 +423,25 @@ async function main() {
      '导航仍注入 COOP/COEP（4~6 档 SAB 的前提）');
   ok(/if \(!response \|\| response\.type === 'opaque' \|\| response\.status === 0\) return response;/.test(swSrc),
      'opaque 响应不改头（new Response 遇到 status 0 会抛错）');
+
+  /*
+   * 13. 隔离环境下 Worker 的 Blob 兜底
+   *
+   * 实测结论：CORP 头补上后 Worker 仍被 COEP 拒绝（3ms 无 message 的 error），
+   * 而同一页面里 Blob URL 建的 Worker 74ms 就 READY。
+   * 所以引擎桥必须有这条兜底，否则线上 1~3 档全废。
+   */
+  console.log('\n=== 13. 引擎 Worker 的 Blob 兜底 ===');
+  ok(/function bootViaBlob/.test(bridgeSrc), '有 bootViaBlob() 兜底路径');
+  ok(/function rewriteImportScripts/.test(bridgeSrc),
+     'importScripts 相对路径会被改写成绝对 URL（Blob 里相对路径会解析失败）');
+  ok(/elapsed < BOOT_REJECT_MS/.test(bridgeSrc) && /!message/.test(bridgeSrc),
+     '只在「秒失败且无错误信息」时判定为被策略拒绝');
+  ok(/BOOT_REJECT_MS\s*=\s*1500/.test(bridgeSrc), '判定窗口 1.5 秒（真脚本报错一定带 message）');
+  ok(/if \(runtime\.blobTried\)/.test(bridgeSrc) && /runtime\.blobTried = false/.test(bridgeSrc),
+     'Blob 兜底只试一次，且卸载后可重置');
+  ok(/new Blob\(\[rewriteImportScripts\(src, base\)\]/.test(bridgeSrc),
+     'Blob 内容确实经过路径重写');
 
   // ---------------------------------------------------------------------
   console.log('\n' + '='.repeat(52));

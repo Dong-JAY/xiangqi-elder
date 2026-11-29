@@ -443,6 +443,72 @@ async function main() {
   ok(/new Blob\(\[rewriteImportScripts\(src, base\)\]/.test(bridgeSrc),
      'Blob 内容确实经过路径重写');
 
+  /*
+   * 14. 棋盘必须是「交点式」，不是「方格棋盘」
+   *
+   * 中国象棋的棋子落在线的交点上（国际象棋才在格子里）。
+   * 传统棋盘 = 9 竖线 × 10 横线，围出 8×9 个格距，两端各留半格，
+   * 所以整块棋盘宽高比必须是 9:10，且格子必须是正方形 ——
+   * 只有这样 9×10 网格的格子中心才等于交点。
+   *
+   * 历史坑：容器曾用正方形（宽高都 = --board-size），格子被压扁；
+   * 外加每格 1px 边框，看起来就是一格一格的方框，棋子像摆在方框里。
+   * 这几条断言就是防它回来。
+   */
+  console.log('\n=== 14. 棋盘是交点式（9:10 + 圆形高亮） ===');
+  const boardSrc = readFile('js/xiangqiboard.js');
+  const tokensSrc = readFile('styles/tokens.css');
+  const elderCss = readFile('styles/elder.css');
+  const boardCss = readFile('styles/components/board.css');
+
+  ok(/--board-height:\s*calc\(var\(--board-size\)\s*\*\s*10\s*\/\s*9\)/.test(tokensSrc),
+     'tokens.css 定义 board-height = board-size × 10/9');
+  ok(/--board-height:\s*calc\(var\(--board-size\)\s*\*\s*10\s*\/\s*9\)/.test(elderCss),
+     'elder.css 同样定义 board-height（两处都要，后者覆盖前者）');
+  ok(/#board-container\s*\{[^}]*height:\s*var\(--board-height\)/.test(boardCss),
+     '#board-container 高度用 board-height（不是 board-size）');
+  ok(/#board-container\s*\{[^}]*height:\s*var\(--board-height\)/.test(elderCss),
+     'elder.css 的 #board-container 也用 board-height');
+  ok(!/#board-container\s*\{[^}]*height:\s*var\(--board-size\)/.test(elderCss),
+     '没有残留「高度 = board-size」的写法（那会压扁格子）');
+  ok(/--board-size:\s*min\([^)]*vh\)/.test(elderCss),
+     'board-size 有 vh 约束（高度是宽度的 10/9，矮屏不加会顶出视口）');
+
+  // 线条层：单独一层 SVG，viewBox 9×10，坐标以格为单位
+  ok(/viewBox',\s*'0 0 9 10'/.test(boardSrc) || /viewBox="0 0 9 10"/.test(boardSrc),
+     '线条层 viewBox 是 9 0 0 9 10（以格为单位，宽 9 高 10）');
+  ok(/class',\s*'xiangqi-lines'/.test(boardSrc), '存在独立的线条层 .xiangqi-lines');
+  ok(/i === 0 \|\| i === 8/.test(boardSrc),
+     '最左最右竖线贯通、中间竖线在河界断开（楚河汉界本来是空的）');
+  ok(/3\.5" y1="0\.5" x2="5\.5" y2="2\.5"/.test(boardSrc),
+     '画了上九宫斜线（仕/士只能走对角）');
+  ok(/3\.5" y1="7\.5" x2="5\.5" y2="9\.5"/.test(boardSrc), '画了下九宫斜线');
+
+  // 格子不能有边框
+  ok(!/border:\s*1px solid/.test(boardSrc), '格子不再有 1px 边框（边框会把交点棋盘画成方格棋盘）');
+  ok(!/\.xiangqi-cell\s*\{[^}]*border:\s*1px/.test(boardCss), 'board.css 没给格子加边框');
+
+  // 高亮必须是圆
+  ok(/\.xiangqi-cell::before[\s\S]{0,200}border-radius:\s*50%/.test(boardCss),
+     '交点高亮用圆形伪元素（方形色块会被误读成"棋在方格里"）');
+  ok(/\.xiangqi-cell\.selected-own::before/.test(boardCss) &&
+     /\.xiangqi-cell\.selected-opp::before/.test(boardCss),
+     '选中态分己方（绿）/敌方（红）两套圆环');
+  ok(!/cell\.style\.backgroundColor\s*=/.test(boardSrc),
+     '不再用内联方形背景色做高亮');
+  ok(/left:50%; top:50%; transform:translate\(-50%,-50%\)/.test(boardSrc),
+     '落子提示点显式居中（flex 容器里绝对定位的 static position 是左上角，不居中）');
+
+  // 运行时：90 格 + 线条层真的挂上了
+  const cellsNow = doc.querySelectorAll('.xiangqi-cell');
+  ok(cellsNow.length === 90, '运行时 90 个交点（9 列 × 10 行）');
+  const lineSvg = doc.querySelector('.xiangqi-lines');
+  ok(!!lineSvg, '线条层已挂到 DOM');
+  ok(lineSvg && lineSvg.querySelectorAll('line').length === 30,
+     '30 条线 = 10 横 + 16 竖段（左右 2 条贯通 + 中间 7 条被河界切成 2 段）+ 4 斜线');
+  ok(lineSvg && lineSvg.closest('#board-container'), '线条层在 #board-container 内');
+
+
   // ---------------------------------------------------------------------
   console.log('\n' + '='.repeat(52));
   console.log('结果：' + pass + ' 通过 / ' + fail + ' 失败');

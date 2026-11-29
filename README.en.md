@@ -114,11 +114,39 @@ without `Skill Level` / `UCI_Elo` / `UCI_LimitStrength`. Weaker play had to be b
 # Serve over HTTP — file:// cannot get cross-origin isolation
 python server.py
 # → http://127.0.0.1:6324/
-
-# Tests (jsdom needed on first run)
-cd test && npm install
-cd .. && bash test/run_tests.sh
 ```
+
+### Two test layers — skip one and you have not tested
+
+**Layer 1: jsdom (fast, CI-friendly)**
+
+```bash
+cd test && npm install       # first run only
+cd .. && bash test/run_tests.sh
+# expect: notation 32 passed / 0 failed, e2e 84 passed / 0 failed
+```
+
+**Layer 2: real-browser smoke (slow, but the only one that proves core behaviour)**
+
+```bash
+python server.py             # already running from above
+# open http://127.0.0.1:6324/test/smoke.html
+# expect: green PASS 16 on the page, tab title "PASS 16 · 真机冒烟 · 老将"
+```
+
+It loads the real `index.html` in an iframe, clicks real buttons, waits for the real engine.
+This layer is not optional: jsdom has no Web Workers, no IndexedDB and no layout engine
+(`offsetParent` is always null), so questions like "does the computer actually move?" and
+"does this button do anything?" can **never** be answered there — only fake passes from
+`setTimeout` timers.
+
+> Real lesson: layer 1 was 98/98 green while two shipped features were dead (the
+> "challenge your past self" button, and the AI not moving when you play Black). The missing
+> layer was the reason. See the incident log in `AGENTS.md`.
+
+**Asset versioning**: static assets carry a `?v6` query parameter. Bump it in `index.html`
+after any change, otherwise browsers may keep serving the old file. `sw.js` deliberately
+does not cache HTML/CSS/JS, so the version bump is the only step needed.
 
 **Before touching `sw.js`**: cross-origin isolation and offline caching must live in the *same*
 Service Worker. A browser allows only one active worker per scope; splitting them makes the two

@@ -397,6 +397,33 @@ async function main() {
   ok(/WUKONG_TIMEOUT_MS/.test(bridgeSrc) && /timeoutFor/.test(bridgeSrc),
      '超时按引擎分级（内置引擎不再沿用 45 秒）');
 
+  /*
+   * 12. 跨源隔离由 SW 注入时，子资源必须声明 CORP
+   *
+   * 2026-11-29 线上瘫痪：GitHub Pages 不发 COOP/COEP，隔离头只能由 sw.js
+   * 合成响应注入。一旦文档的隔离策略来自 SW，同源 Worker 脚本就必须带
+   * Cross-Origin-Resource-Policy，否则被 COEP 拒绝 —— 症状是 2 毫秒报错、
+   * message 为空，界面显示「引擎 Worker 出错」，电脑一步不走。
+   *
+   * 本地 python server.py 会直接发 COOP/COEP，所以本地测不出来。
+   * 这一节是唯一能在本地拦住回归的地方。
+   */
+  console.log('\n=== 12. Service Worker 的 CORP 守卫（线上瘫痪过的根因） ===');
+  ok(/Cross-Origin-Resource-Policy['"]\s*,\s*['"]same-origin['"]/.test(swSrc),
+     'sw.js 会设置 Cross-Origin-Resource-Policy: same-origin');
+  ok(/function withCorp/.test(swSrc), '有 withCorp() 统一补头函数');
+  ok(/endsWith\('\.js'\)[\s\S]{0,400}respondWith/.test(swSrc),
+     'JS 请求经过 respondWith 补头（不能直接 return 放过）');
+  ok(/endsWith\('\.wasm'\)/.test(swSrc), 'WASM 也在补头范围内');
+  ok(/url\.pathname\.endsWith\('\.nnue'\)\) return;/.test(swSrc),
+     '49MB 权重仍原样放过（不参与重包装，避免拖慢与范围请求问题）');
+  ok(/withCorp\(response\)|withIsolationHeaders\(response\)/.test(swSrc),
+     '子资源补头逻辑确实被调用，不是只定义函数');
+  ok(/Cross-Origin-Opener-Policy/.test(swSrc) && /Cross-Origin-Embedder-Policy/.test(swSrc),
+     '导航仍注入 COOP/COEP（4~6 档 SAB 的前提）');
+  ok(/if \(!response \|\| response\.type === 'opaque' \|\| response\.status === 0\) return response;/.test(swSrc),
+     'opaque 响应不改头（new Response 遇到 status 0 会抛错）');
+
   // ---------------------------------------------------------------------
   console.log('\n' + '='.repeat(52));
   console.log('结果：' + pass + ' 通过 / ' + fail + ' 失败');

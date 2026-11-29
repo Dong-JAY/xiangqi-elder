@@ -33,11 +33,11 @@
 
 ```bash
 # 第 1 层：单元 + DOM（快，jsdom）
-bash test/run_tests.sh          # 期望：32 + 84 全通过
+bash test/run_tests.sh          # 期望：32 + 92 全通过
 
 # 第 2 层：真机冒烟（真浏览器 + 真 Web Worker + 真引擎）
 cd app && python server.py      # 或任意静态服务
-# 浏览器打开 http://127.0.0.1:6324/test/smoke.html → 期望标题显示 PASS 16
+# 浏览器打开 http://127.0.0.1:6324/test/smoke.html → 期望标题显示 PASS 18
 ```
 
 **只跑第 1 层就宣布"修好了"= 违规。**
@@ -46,19 +46,37 @@ cd app && python server.py      # 或任意静态服务
 所以「电脑到底会不会走子」这件事**从来没被第一层测到**。
 2026-11-29 那次「黑棋不走」，116 项断言全绿，真人点下去棋盘一动不动。
 
+### 3.1.1 部署后必须在**线上地址**再跑一次 smoke.html
+
+```
+https://dong-jay.github.io/xiangqi-elder/test/smoke.html
+```
+
+**本地全绿不算数。** 本地 `server.py` 用真实 HTTP 响应头发 COOP/COEP，
+而 GitHub Pages 不支持自定义响应头，跨源隔离只能由 `sw.js` 合成响应注入。
+两条路径在浏览器看来不等价：SW 合成隔离会把同源子资源置于 COEP 审查之下，
+Worker 脚本少了 `Cross-Origin-Resource-Policy` 就被拒。
+
+这就是 2026-11-29 第二次事故：本地 16 项全过，线上引擎 2 毫秒起不来。
+`smoke.html` 第 0 节是这条的守门员，**它只有在线上跑才有意义**。
+
 ### 3.2 改完资源记得升版本号
 
 `index.html` 里所有 `?vN` 一起加一。SW 不缓存 JS/CSS，靠这个参数让老用户拿到新代码。
 不升版本，线上用户会继续跑旧文件 —— 而且没有任何办法让他强制刷新。
 
-### 3.3 动 Service Worker 前必须知道的两条
+### 3.3 动 Service Worker 前必须知道的三条
 
 1. **隔离头和缓存必须在同一个 SW 里。** 同一 scope 只能有一个 active Worker，
    拆成两个会互相顶掉：症状是 `crossOriginIsolated === false`、4~6 档永久不可用。
 2. **`activate` 里清理缓存只能删 `xiangqi-elder-*` 前缀。**
    删到 `pikafish-nnue-v1` 会让用户重下 49MB（`nnue/*.nnue` 约 51,585,654 字节）。
+3. **所有同源子资源必须补 `Cross-Origin-Resource-Policy: same-origin`。**
+   隔离头是 SW 合成的，子资源就得自己声明同源可用；漏了 Worker 脚本会被 COEP
+   拒绝，表现是「引擎 Worker 出错」+ 电脑一步不走。`.nnue` 例外（原样放过，
+   避免重包装影响 49MB 的范围请求）。
 
-两条都有断言守着（`test/e2e.test.js` 第 8 节）。
+三条都有断言守着（`test/e2e.test.js` 第 8、12 节）。
 
 ## 4. 设计规则（不是审美偏好，是已经踩过的坑）
 
@@ -77,6 +95,7 @@ cd app && python server.py      # 或任意静态服务
 |---|---|---|---|
 | 2026-11-28 | 首屏「挑战过去的自己」是死按钮 | 回调引用了从未定义的 `global.elderStartPastSelf`，永远走 else 分支 | e2e 第 9 节 11 项断言 |
 | 2026-11-29 | 「黑棋不走」 | ①执黑徽标左右颠倒 ②点对方棋子被静默拒绝且仍高亮 ③Worker 就绪后崩溃时 `failLoad` 直接 return，挂起请求永不 settle，卡满 45 秒 ④电脑走子失败留死局 | e2e 第 10、11 节；`test/smoke.html` |
+| 2026-11-29 | 线上"引擎 Worker 出错"、电脑一步不走（本地全绿） | GitHub Pages 不发 COOP/COEP，隔离由 SW 合成响应注入；SW 合成的隔离使同源子资源处于 COEP 审查下，Worker 脚本没有 CORP 头 → **2 毫秒同步失败，ErrorEvent.message 为空**。`server.py` 用真实响应头发头，所以本地永远复现不了 | `sw.js` 的 `withCorp()`；e2e 第 12 节 8 项断言；`smoke.html` 第 0 节（**必须线上跑**） |
 
 ## 6. 已知未做的事
 

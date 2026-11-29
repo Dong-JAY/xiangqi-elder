@@ -39,8 +39,11 @@
   /* 尺寸：棋盘随屏自适应；触控目标放大。
      注意：#border-frame 的实际宽度 = board-size + 4×border-size，
      border-size = board-size/60，所以总宽 ≈ board-size × 1.067。
-     92vw 会超出视口，这里取 88vw 留出余量。 */
-  --board-size: min(88vw, 520px);
+     92vw 会超出视口，这里取 88vw 留出余量。
+     ⚠️ board-size 是宽度，高度 = 宽度 × 10/9（中国象棋 9:10）。
+     所以还必须用 vh 兜住高度，否则矮屏上棋盘会顶出视口、按钮全被挤下去。 */
+  --board-size: min(88vw, 520px, 52vh);
+  --board-height: calc(var(--board-size) * 10 / 9);
   --board-border-size: calc(var(--board-size) / 60);
   --panel-width: min(560px, calc(100vw - 24px));
   --radius-card: 14px;
@@ -181,7 +184,7 @@ button, .board-option-type-btn {
 
 #border-frame {
   width: calc(var(--board-size) + var(--board-border-size) * 4);
-  height: calc(var(--board-size) + var(--board-border-size) * 4);
+  height: calc(var(--board-height) + var(--board-border-size) * 4);
   background: #d9a86a;
   border-radius: 10px;
   box-shadow: 0 3px 12px rgba(60, 50, 30, 0.2);
@@ -210,27 +213,31 @@ button, .board-option-type-btn {
 
 #board-container {
   width: var(--board-size);
-  height: var(--board-size);
+  height: var(--board-height);
   background-color: #e8c48d;
 }
 
-/* 棋子放大：底座是 44px/20px 字，手机上偏小 */
+/* 棋子放大：底座是 44px/20px 字，手机上偏小。
+   box-sizing 必须是 border-box —— 否则 88% 再加两侧 2px 边框会顶到格距边界，
+   相邻棋子几乎贴在一起，传统棋盘那种"子与子之间看得见线"的感觉就没了。 */
 #board-container .xiangqi-piece {
   width: 88% !important;
   height: 88% !important;
+  box-sizing: border-box !important;
   font-size: clamp(18px, 5.2vw, 30px) !important;
   font-weight: 700 !important;
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.28) !important;
   border-width: 2px !important;
 }
 
-/* 落子提示点放大，老人才看得清 */
+/* 落子提示点放大，老人才看得清。
+   这里**不覆盖** box-shadow —— JS 会按"己方绿/敌方红"给匹配的光晕，
+   统一成 currentColor 会让红点也发绿光。 */
 #board-container .move-hint-dot {
   width: 22% !important;
   height: 22% !important;
   min-width: 12px !important;
   min-height: 12px !important;
-  box-shadow: 0 0 8px currentColor !important;
 }
 
 /* 楚河汉界字样在手机上会挤，改小并降透明度 */
@@ -704,7 +711,9 @@ button, .board-option-type-btn {
    ========================================================================== */
 @media (max-width: 420px) {
   :root {
-    --board-size: min(84vw, 400px);
+    /* 小屏也要留 vh 余量：高度是宽度的 10/9，不加约束会顶出屏幕 */
+    --board-size: min(84vw, 400px, 48vh);
+    --board-height: calc(var(--board-size) * 10 / 9);
     --elder-font: 19px;
   }
 

@@ -34,13 +34,59 @@
   }
 
   // 初始化 DOM 结构
+  //
+  // ⚠️ 坐标模型（改之前先读，改错就变成"棋在方框里"了）
+  //
+  // 中国象棋的棋子落在**线的交点**上，不是格子里 —— 那是国际象棋。
+  // 传统棋盘 = 9 条竖线 × 10 条横线，围出 8×9 个格距；
+  // 最外圈还要各留半个格距的边，所以整块棋盘的宽高比必须是 9:10。
+  //
+  // 于是：设格距为 s，总宽 9s、总高 10s。用 9 列 × 10 行的等分网格，
+  // 每格恰好是 s×s 的正方形，格子中心自然就是交点 —— 棋子居中摆放即可。
+  // 线条单独画一层 SVG（viewBox 0 0 9 10），坐标以「格」为单位：
+  //   竖线 x = 0.5 + i (i=0..8)，横线 y = 0.5 + j (j=0..9)。
+  //
+  // 历史坑：原来容器是正方形（宽=高=--board-size），格子因此被压成扁的，
+  // 加上每格还有 1px 边框，看起来就是一格一格的方框，棋子像摆在方框里。
   XiangqiBoard.prototype.initDOM = function () {
     if (!this.container) return;
     this.container.innerHTML = '';
-    
+
+    // ① 线条层：先插入，绘制在棋子下面
+    const lines = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    lines.setAttribute('class', 'xiangqi-lines');
+    lines.setAttribute('viewBox', '0 0 9 10');
+    lines.setAttribute('aria-hidden', 'true');
+
+    const seg = [];
+    // 10 条横线：贯通
+    for (let j = 0; j < 10; j++) {
+      const y = 0.5 + j;
+      seg.push('<line x1="0.5" y1="' + y + '" x2="8.5" y2="' + y + '"/>');
+    }
+    // 9 条竖线：最左最右贯通，中间 7 条在河界处断开（楚河汉界本来是空的）
+    for (let i = 0; i < 9; i++) {
+      const x = 0.5 + i;
+      if (i === 0 || i === 8) {
+        seg.push('<line x1="' + x + '" y1="0.5" x2="' + x + '" y2="9.5"/>');
+      } else {
+        seg.push('<line x1="' + x + '" y1="0.5" x2="' + x + '" y2="4.5"/>');
+        seg.push('<line x1="' + x + '" y1="5.5" x2="' + x + '" y2="9.5"/>');
+      }
+    }
+    // 九宫斜线（上下各两条），仕/士只能走这两条对角
+    seg.push('<line x1="3.5" y1="0.5" x2="5.5" y2="2.5"/>');
+    seg.push('<line x1="5.5" y1="0.5" x2="3.5" y2="2.5"/>');
+    seg.push('<line x1="3.5" y1="7.5" x2="5.5" y2="9.5"/>');
+    seg.push('<line x1="5.5" y1="7.5" x2="3.5" y2="9.5"/>');
+
+    lines.innerHTML = seg.join('');
+    this.container.appendChild(lines);
+
+    // ② 点击层：9×10 等分网格，格子本身不画任何边框
     const boardGrid = document.createElement('div');
     boardGrid.className = 'xiangqi-board-grid';
-    boardGrid.style.cssText = 'position:relative; width:100%; height:100%; display:grid; grid-template-columns: repeat(9, 1fr); grid-template-rows: repeat(10, 1fr);';
+    boardGrid.style.cssText = 'position:relative; z-index:1; width:100%; height:100%; display:grid; grid-template-columns: repeat(9, 1fr); grid-template-rows: repeat(10, 1fr);';
 
     for (let r = 0; r < 10; r++) {
       for (let c = 0; c < 9; c++) {
@@ -48,24 +94,25 @@
         const cell = document.createElement('div');
         cell.className = 'xiangqi-cell';
         cell.dataset.sq = sqIndex;
-        cell.style.cssText = 'position:relative; display:flex; align-items:center; justify-content:center; cursor:pointer; user-select:none; border:1px solid rgba(141,91,40,0.2);';
-        
+        // 不再有 border —— 边框会把"交点式棋盘"画成"方格棋盘"
+        cell.style.cssText = 'position:relative; display:flex; align-items:center; justify-content:center; cursor:pointer; user-select:none;';
+
         cell.addEventListener('click', this.onCellClick.bind(this, sqIndex));
         boardGrid.appendChild(cell);
       }
     }
-    
+
     this.container.appendChild(boardGrid);
 
-    // 渲染经典中国象棋“楚 河 漢 界”河界水墨大字
+    // ③ 楚河汉界：位于第 4 条与第 5 条横线之间，即 45%~55% 高度
     const riverLayer = document.createElement('div');
     riverLayer.className = 'xiangqi-river-layer';
     riverLayer.style.cssText = `
       position: absolute;
-      top: 40%;
+      top: 45%;
       left: 0;
       width: 100%;
-      height: 20%;
+      height: 10%;
       display: flex;
       align-items: center;
       justify-content: space-around;
@@ -104,36 +151,40 @@
     const cells = this.container.querySelectorAll('.xiangqi-cell');
     cells.forEach((cell, idx) => {
       cell.innerHTML = '';
-      cell.classList.remove('selected', 'highlight', 'last-move');
+      cell.classList.remove('selected', 'selected-own', 'selected-opp', 'highlight', 'last-move');
 
+      /*
+       * 高亮一律用 class，不写内联方形色块。
+       *
+       * 原来这里是 cell.style.backgroundColor + inset boxShadow —— 那会在
+       * 交点周围画出一个**正方形**色块，正好和"棋子该在线交点上"的直觉打架，
+       * 看起来就像棋子被放进一个方格里。现在改由 CSS 的圆形伪元素画环
+       * （见 styles/components/board.css 的 .xiangqi-cell::before）。
+       */
       if (this.selectedSq === idx) {
         cell.classList.add('selected');
-        if (isCurrentTurn) {
-          cell.style.backgroundColor = 'rgba(39, 174, 96, 0.35)';
-          cell.style.boxShadow = 'inset 0 0 8px #27ae60';
-        } else {
-          cell.style.backgroundColor = 'rgba(231, 76, 60, 0.35)';
-          cell.style.boxShadow = 'inset 0 0 8px #e74c3c';
-        }
+        cell.classList.add(isCurrentTurn ? 'selected-own' : 'selected-opp');
       } else if (this.lastMove && (this.lastMove.from === idx || this.lastMove.to === idx)) {
         cell.classList.add('last-move');
-        cell.style.backgroundColor = 'rgba(230, 126, 34, 0.38)';
-        cell.style.boxShadow = 'inset 0 0 10px #e67e22';
-      } else {
-        cell.style.backgroundColor = 'transparent';
-        cell.style.boxShadow = 'none';
       }
 
-      // 如果当前有选中的起子，高亮合法落子目标格 (己方绿色，敌方红色)。
+      // 如果当前有选中的起子，高亮合法落子目标点 (己方绿色，敌方红色)。
       // 用 isLegalMoveFull 而非 isLegalMove —— 后者只判基本走法，
       // 会把"白脸将"和"自杀着"也画成可落子点，误导玩家。
       if (this.selectedSq !== null && game.isLegalMoveFull) {
         if (game.isLegalMoveFull(this.selectedSq, idx)) {
           const hintDot = document.createElement('div');
-          hintDot.className = 'move-hint-dot';
-          const dotColor = isCurrentTurn ? 'rgba(39, 174, 96, 0.8)' : 'rgba(231, 76, 60, 0.85)';
-          const dotGlow = isCurrentTurn ? 'rgba(39, 174, 96, 0.9)' : 'rgba(231, 76, 60, 0.9)';
-          hintDot.style.cssText = `width: 14px; height: 14px; border-radius: 50%; background: ${dotColor}; box-shadow: 0 0 6px ${dotGlow}; position: absolute; z-index: 5;`;
+          hintDot.className = this.selectedSq === idx
+            ? 'move-hint-dot is-source'
+            : 'move-hint-dot';
+          const dotColor = isCurrentTurn ? 'rgba(39, 174, 96, 0.85)' : 'rgba(231, 76, 60, 0.85)';
+          /*
+           * 必须显式给 left/top + translate 居中。
+           * 绝对定位子元素在 flex 容器里的 static position 是内容框左上角，
+           * 不是居中 —— 原来只写 position:absolute，提示点会偏到格子左上，
+           * 看起来像"点旁边才能落子"。
+           */
+          hintDot.style.cssText = `position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width: 14px; height: 14px; border-radius: 50%; background: ${dotColor}; box-shadow: 0 0 6px ${dotColor}; z-index: 4;`;
           cell.appendChild(hintDot);
         }
       }
@@ -145,8 +196,8 @@
         const name = PIECE_NAMES[piece.type] ? PIECE_NAMES[piece.type][piece.color] : piece.type;
         pieceEl.textContent = name;
         pieceEl.style.cssText = `
-          width: 44px;
-          height: 44px;
+          width: 88%;
+          height: 88%;
           border-radius: 50%;
           display: flex;
           align-items: center;
@@ -157,6 +208,8 @@
           background: ${piece.color === 'r' ? '#fff0f0' : '#2b2b2b'};
           color: ${piece.color === 'r' ? '#c0392b' : '#ffffff'};
           border: 2px solid ${piece.color === 'r' ? '#c0392b' : '#111111'};
+          position: relative;
+          z-index: 5;
         `;
         cell.appendChild(pieceEl);
       }

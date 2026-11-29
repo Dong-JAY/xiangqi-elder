@@ -123,7 +123,7 @@ python server.py
 ```bash
 cd test && npm install       # first run only
 cd .. && bash test/run_tests.sh
-# expect: notation 32 passed / 0 failed, e2e 98 passed / 0 failed
+# expect: notation 32 passed / 0 failed, e2e 119 passed / 0 failed
 ```
 
 **Layer 2: real-browser smoke (slow, but the only one that proves core behaviour)**
@@ -144,7 +144,7 @@ This layer is not optional: jsdom has no Web Workers, no IndexedDB and no layout
 > "challenge your past self" button, and the AI not moving when you play Black). The missing
 > layer was the reason. See the incident log in `AGENTS.md`.
 
-**Asset versioning**: static assets carry a `?v7` query parameter. Bump it in `index.html`
+**Asset versioning**: static assets carry a `?v8` query parameter. Bump it in `index.html`
 after any change, otherwise browsers may keep serving the old file. `sw.js` deliberately
 does not cache HTML/CSS/JS, so the version bump is the only step needed.
 

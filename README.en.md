@@ -123,7 +123,7 @@ python server.py
 ```bash
 cd test && npm install       # first run only
 cd .. && bash test/run_tests.sh
-# expect: notation 32 passed / 0 failed, e2e 84 passed / 0 failed
+# expect: notation 32 passed / 0 failed, e2e 98 passed / 0 failed
 ```
 
 **Layer 2: real-browser smoke (slow, but the only one that proves core behaviour)**
@@ -131,7 +131,7 @@ cd .. && bash test/run_tests.sh
 ```bash
 python server.py             # already running from above
 # open http://127.0.0.1:6324/test/smoke.html
-# expect: green PASS 16 on the page, tab title "PASS 16 · 真机冒烟 · 老将"
+# expect: green PASS 18 on the page, tab title "PASS 18 · 真机冒烟 · 老将"
 ```
 
 It loads the real `index.html` in an iframe, clicks real buttons, waits for the real engine.
@@ -144,7 +144,7 @@ This layer is not optional: jsdom has no Web Workers, no IndexedDB and no layout
 > "challenge your past self" button, and the AI not moving when you play Black). The missing
 > layer was the reason. See the incident log in `AGENTS.md`.
 
-**Asset versioning**: static assets carry a `?v6` query parameter. Bump it in `index.html`
+**Asset versioning**: static assets carry a `?v7` query parameter. Bump it in `index.html`
 after any change, otherwise browsers may keep serving the old file. `sw.js` deliberately
 does not cache HTML/CSS/JS, so the version bump is the only step needed.
 

@@ -49,6 +49,21 @@
   var SEARCH_TIMEOUT_SLACK_MS = 30000;
   var MIN_SEARCH_TIMEOUT_MS = 45000;
 
+  /*
+   * 内置 JS 引擎（1~3 档）超时。它的 maxMs 只有 1~3 秒，冷启动也几乎为 0，
+   * 所以不需要 Pikafish 那种宽松的超时 —— 沿用一个 45 秒的常量意味着：
+   * 一旦它卡住，老人要盯着一动不动的棋盘等 45 秒。
+   * 对第 1 档来说超过 10 秒就已经等于"坏掉了"，早点失败、早点重试才有意义。
+   */
+  var WUKONG_TIMEOUT_MS = 10000;
+
+  function timeoutFor(engineId, level) {
+    if (engineId === 'wukong') {
+      return Math.max(WUKONG_TIMEOUT_MS, (level.maxMs || 0) + 5000);
+    }
+    return Math.max(MIN_SEARCH_TIMEOUT_MS, (level.maxMs || 0) + SEARCH_TIMEOUT_SLACK_MS);
+  }
+
   // 每个引擎的运行时状态
   var runtimes = {};
 
@@ -116,6 +131,22 @@
 
     worker.onerror = function (event) {
       var message = (event && event.message) ? event.message : '引擎 Worker 出错';
+      /*
+       * ⚠️ 曾经的死锁：这里只调 failLoad，而 failLoad 开头有一句
+       * `if (runtime.ready) return;` —— Worker 在**就绪之后**崩溃时它直接返回，
+       * 于是 pending 里正在等回包的搜索永远不会 settle：
+       * 界面既不报错也不走子，一直卡到 45 秒超时才吐一句"响应超时"。
+       * 玩家看到的正是"电脑一步不走"。
+       *
+       * 现在：崩溃即当作错误抛给上层（触发重试/人话提示），并把 Worker 卸掉，
+       * 让下一次 load 重新拉起一个干净的。
+       */
+      if (runtime.ready) {
+        emit('onError', { engine: engineId, message: message });
+        settleAll(runtime, new Error(message));
+        unload(engineId);
+        return;
+      }
       failLoad(engineId, message);
     };
 
@@ -308,7 +339,7 @@
    */
   function search(engineId, options) {
     var level = global.Difficulty.getLevel(options.level);
-    var timeoutMs = Math.max(MIN_SEARCH_TIMEOUT_MS, (level.maxMs || 0) + SEARCH_TIMEOUT_SLACK_MS);
+    var timeoutMs = timeoutFor(engineId, level);
 
     return load(engineId).then(function () {
       return request(engineId, {
@@ -332,7 +363,8 @@
       return request(engineId, {
         type: 'POSITION_STATUS',
         fen: fen
-      }, MIN_SEARCH_TIMEOUT_MS);
+      // 这只是数合法着法个数，比搜索便宜得多；内置引擎同样不该等 45 秒。
+      }, engineId === 'wukong' ? WUKONG_TIMEOUT_MS : MIN_SEARCH_TIMEOUT_MS);
     });
   }
 

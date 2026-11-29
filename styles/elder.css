@@ -187,6 +187,27 @@ button, .board-option-type-btn {
   box-shadow: 0 3px 12px rgba(60, 50, 30, 0.2);
 }
 
+/* 「挑战过去的自己」常驻说明条。
+   两块信息：跟谁下（时间）+ 对方什么水平（档位）。
+   刻意做得比标题弱、比状态条强 —— 它是背景信息，不该抢棋盘。 */
+#elder-past-banner {
+  max-width: var(--panel-width);
+  margin: 0 auto 10px;
+  padding: 9px 14px;
+  border-radius: var(--radius-card);
+  background: #fff8e6;
+  border: 1px solid #e8cf9a;
+  color: #6b5a33;
+  font-size: 17px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+#elder-past-banner strong {
+  color: var(--elder-red);
+  font-weight: 700;
+}
+
 #board-container {
   width: var(--board-size);
   height: var(--board-size);

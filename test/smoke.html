@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>真机冒烟测试 · 老将</title>
+<!--
+  真机冒烟测试（浏览器内运行，零依赖）
+
+  为什么需要它：
+  test/e2e.test.js 用 jsdom 跑，jsdom 没有 Web Worker、没有 IndexedDB，
+  所以「电脑到底会不会走子」这件事**从来没被自动化测到过**。
+  2026-11-29 的「黑棋不走」事故就是这么漏出去的：116 项断言全绿，
+  但真人点下去棋盘一动不动。
+
+  这个页面补的就是这一层：在真浏览器里加载真页面、点真按钮、等真引擎。
+  交付前必须打开跑一遍，全绿才算完。
+
+  用法：
+    cd app && python server.py
+    浏览器打开 http://127.0.0.1:6324/test/smoke.html
+  （必须走 HTTP；file:// 下拿不到 Worker 和跨源隔离环境）
+-->
+<style>
+  body { font: 15px/1.6 system-ui, "Microsoft YaHei", sans-serif; margin: 0; padding: 16px; background: #f7f5ef; color: #222; }
+  h1 { font-size: 19px; margin: 0 0 6px; }
+  .sub { color: #666; font-size: 13px; margin-bottom: 14px; }
+  #summary { font-size: 17px; font-weight: 700; padding: 10px 14px; border-radius: 10px; margin-bottom: 14px; background: #eee; }
+  #summary.pass { background: #e3f6e8; color: #14663a; }
+  #summary.fail { background: #fdeaea; color: #a01f1f; }
+  #summary.run { background: #fff8e6; color: #7a5b12; }
+  .row { padding: 5px 0; border-bottom: 1px dashed #ddd; font-size: 14px; }
+  .row b { display: inline-block; width: 52px; font-weight: 700; }
+  .ok b { color: #14663a; }
+  .no b { color: #a01f1f; }
+  .note { color: #777; font-size: 12px; }
+  iframe { width: 400px; height: 760px; border: 1px solid #ccc; border-radius: 8px; background: #fff; }
+  .wrap { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+  #list { flex: 1; min-width: 320px; }
+</style>
+</head>
+<body>
+<h1>真机冒烟测试 · 老将</h1>
+<div class="sub">在真实浏览器里跑真引擎。jsdom 测不到"电脑会不会走子"，这一层必须单独验。</div>
+<div class="wrap">
+  <div id="list">
+    <div id="summary" class="run">正在运行…</div>
+    <div id="rows"></div>
+    <p class="note" id="tail"></p>
+  </div>
+  <iframe id="app" src="../index.html"></iframe>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var rowsEl = document.getElementById('rows');
+  var sumEl = document.getElementById('summary');
+  var pass = 0, fail = 0, failures = [];
+
+  function ok(cond, msg) {
+    var d = document.createElement('div');
+    d.className = 'row ' + (cond ? 'ok' : 'no');
+    d.innerHTML = '<b>' + (cond ? 'PASS' : 'FAIL') + '</b>' + msg;
+    rowsEl.appendChild(d);
+    if (cond) { pass++; } else { fail++; failures.push(msg); }
+  }
+  function section(t) {
+    var d = document.createElement('div');
+    d.className = 'row';
+    d.style.cssText = 'margin-top:10px;font-weight:700;border-bottom:1px solid #ccc;background:#fff;';
+    d.textContent = t;
+    rowsEl.appendChild(d);
+  }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function st(d) { return (d.getElementById('elder-status') || {}).textContent || ''; }
+  function badge(d, id) { return (d.getElementById(id) || {}).textContent || ''; }
+  function click(d, el) {
+    if (!el) return false;
+    el.dispatchEvent(new d.defaultView.MouseEvent('click', { bubbles: true }));
+    return true;
+  }
+  function boardSig(d) {
+    var out = [], c = d.querySelectorAll('.xiangqi-cell');
+    for (var i = 0; i < c.length; i++) {
+      var p = c[i].querySelector('.xiangqi-piece');
+      if (p) out.push(i + p.textContent.trim());
+    }
+    return out.join(',');
+  }
+  /** 种子：塞一条 95 天前、执黑、第 1 档的旧棋局，供「挑战过去的自己」用 */
+  function seedOldGame() {
+    return new Promise(function (res) {
+      try {
+        var r = indexedDB.open('xiangqi_elder', 1);
+        r.onupgradeneeded = function (e) {
+          var db = e.target.result;
+          if (!db.objectStoreNames.contains('games')) {
+            var s = db.createObjectStore('games', { keyPath: 'id', autoIncrement: true });
+            s.createIndex('time', 'time');
+          }
+          if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+        };
+        r.onsuccess = function (e) {
+          var db = e.target.result;
+          var t = db.transaction('games', 'readwrite');
+          t.objectStore('games').add({
+            time: Date.now() - 95 * 86400000, level: 1, side: 'b',
+            result: 'loss', moves: [], fen: ''
+          });
+          t.oncomplete = function () { res(true); };
+          t.onerror = function () { res(false); };
+        };
+        r.onerror = function () { res(false); };
+      } catch (err) { res(false); }
+    });
+  }
+
+  async function run() {
+    await seedOldGame();
+
+    var f = document.getElementById('app');
+    if (f.contentDocument && f.contentDocument.readyState === 'complete' && f.contentWindow.Elder) {
+      // 已经加载好
+    } else {
+      await new Promise(function (r) { if (f.contentWindow.Elder) return r(); f.onload = r; });
+    }
+    await wait(1800);
+    var w = f.contentWindow, d = f.contentDocument;
+    ok(!!w.Elder && !!w.EngineBridge, '页面与引擎桥已加载');
+
+    // ---- 1. 执黑开局：标签必须分清谁是谁 ----
+    section('1. 执黑开局（电脑先走）');
+    click(d, d.getElementById('pvebtn'));
+    click(d, d.getElementById('efbtn'));
+    click(d, d.querySelector('.level-btn[data-level="1"]'));
+    await wait(3500);
+    ok(badge(d, 'black-score') === '您', '黑方徽标是「您」（执黑时）');
+    ok(/电脑/.test(badge(d, 'red-score')), '红方徽标是电脑');
+    var sigBlackGame = boardSig(d);
+    ok(/轮到黑方走子/.test(st(d)), '电脑（红方）已走完第一步，轮到您');
+    ok(!!sigBlackGame, '棋盘已渲染');
+
+    // ---- 2. 点电脑的棋子：要有提示，且不该被选中 ----
+    section('2. 点错边的反馈');
+    var cells = d.querySelectorAll('.xiangqi-cell');
+    click(d, cells[81]);
+    await wait(300);
+    ok(/这是电脑的棋/.test(st(d)), '点电脑的棋子会明确提示（此前静默无反应）');
+    ok(d.querySelectorAll('.xiangqi-cell.selected').length === 0,
+       '电脑的棋子不会被高亮选中');
+    click(d, cells[27]);
+    await wait(200);
+    ok(d.querySelectorAll('.xiangqi-cell.selected').length === 1, '自己的棋子可以选中');
+    click(d, cells[27]);
+    await wait(200);
+
+    // ---- 3. 连开三局，每局电脑都得动 ----
+    section('3. 连开三局（电脑每局都要走）');
+    for (var i = 1; i <= 3; i++) {
+      click(d, d.getElementById('restart-btn'));
+      var before = boardSig(d);
+      await wait(3000);
+      ok(boardSig(d) !== before || /轮到黑方走子/.test(st(d)),
+         '第 ' + i + ' 局：电脑走子了');
+    }
+
+    // ---- 4. 挑战过去的自己 ----
+    section('4. 挑战过去的自己');
+    click(d, d.getElementById('home-btn'));
+    await wait(300);
+    click(d, d.getElementById('elder-pastbtn'));
+    await wait(3500);
+    var bn = d.getElementById('elder-past-banner');
+    ok(bn && !bn.classList.contains('hide'), '常驻说明条已显示');
+    ok(bn && /三个月前/.test(bn.textContent), '说明条写明是多久以前');
+    ok(bn && /第 1 档/.test(bn.textContent) && /入门/.test(bn.textContent),
+       '说明条写明档位（数字 + 中文名）');
+    ok(/轮到.*走子/.test(st(d)) || /思考中/.test(st(d)),
+       '状态条仍在工作（没被说明条覆盖）');
+
+    // ---- 5. 普通开局应清掉说明条 ----
+    section('5. 说明条不串局');
+    click(d, d.getElementById('home-btn'));
+    await wait(300);
+    click(d, d.getElementById('pvebtn'));
+    click(d, d.getElementById('pfbtn'));
+    click(d, d.querySelector('.level-btn[data-level="1"]'));
+    await wait(2000);
+    ok(d.getElementById('elder-past-banner').classList.contains('hide'),
+       '普通开局后说明条已隐藏');
+
+    // ---- 汇总 ----
+    sumEl.className = fail ? 'fail' : 'pass';
+    sumEl.textContent = fail
+      ? (fail + ' 项失败 / 共 ' + (pass + fail) + ' 项 —— 不能交付')
+      : ('全部通过：' + pass + ' 项');
+    document.getElementById('tail').textContent = fail
+      ? '失败项：' + failures.join('；')
+      : '真机冒烟通过。这一层过了，才轮到说"能交付"。';
+    // 标题里也带结果：便于用自动化/肉眼都能一眼确认，无需截图
+    document.title = (fail ? 'FAIL ' + fail + '/' + (pass + fail) : 'PASS ' + pass) +
+      ' · 真机冒烟 · 老将' + (fail ? ' · ' + failures.join(' / ') : '');
+  }
+
+  run().catch(function (e) {
+    sumEl.className = 'fail';
+    sumEl.textContent = '测试执行异常：' + (e && e.message);
+  });
+})();
+</script>
+</body>
+</html>

@@ -33,7 +33,7 @@
 
 ```bash
 # 第 1 层：单元 + DOM（快，jsdom）
-bash test/run_tests.sh          # 期望：32 + 98 全通过
+bash test/run_tests.sh          # 期望：32 + 119 全通过
 
 # 第 2 层：真机冒烟（真浏览器 + 真 Web Worker + 真引擎）
 cd app && python server.py      # 或任意静态服务
@@ -99,6 +99,8 @@ self.crossOriginIsolated === true
 
 | 规则 | 踩过的坑 |
 |---|---|
+| **棋子落在线的交点上，不是格子里** | 中国象棋 = 9 竖线 × 10 横线，围出 8×9 个格距、两端各留半格 → 棋盘宽高比必须 9:10，格子必须是正方形。曾经把容器做成正方形（`height: var(--board-size)`），格子被压扁，再加每格 1px 边框，看起来就是一格一格的方框 —— 用户直接指出「和传统棋盘不一样」 |
+| 交点高亮用圆环，不用方形色块 | 方形高亮 + 方格边框会强化「棋在方框里」的错觉。改 `::before` + `border-radius:50%` |
 | 徽标写"这一侧是谁"，不是"谁先走" | 执黑时写成「黑方=AI 先手 / 红方=玩家」，左右颠倒 → 玩家以为自己是红棋，点红子被静默忽略 → 报「黑棋不走」 |
 | 任何"点了没反应"都必须给一句话 | 静默拒绝是这类界面最伤的失败模式；老人会判断成"软件坏了"，不是"我点错边了" |
 | 自己的棋子在哪半边要主动说 | 棋盘不翻转，执黑时自己的子在上方，反直觉 |
@@ -114,6 +116,7 @@ self.crossOriginIsolated === true
 | 2026-11-29 | 「黑棋不走」 | ①执黑徽标左右颠倒 ②点对方棋子被静默拒绝且仍高亮 ③Worker 就绪后崩溃时 `failLoad` 直接 return，挂起请求永不 settle，卡满 45 秒 ④电脑走子失败留死局 | e2e 第 10、11 节；`test/smoke.html` |
 | 2026-11-29 | 线上"引擎 Worker 出错"、电脑一步不走（本地全绿） | GitHub Pages 不发 COOP/COEP，隔离由 SW 合成响应注入；SW 合成的隔离使同源子资源处于 COEP 审查下，Worker 脚本没有 CORP 头 → **2 毫秒同步失败，ErrorEvent.message 为空**。`server.py` 用真实响应头发头，所以本地永远复现不了 | `sw.js` 的 `withCorp()`；e2e 第 12 节 8 项断言；`smoke.html` 第 0 节（**必须线上跑**） |
 | 2026-11-29 | 补了 CORP 后 Worker 仍被拒（第二次尝试失败） | 实测 CORP 头确实到达浏览器（fetch 能读到），但 Worker 照样 3ms 被拒。真正被拒的是「从网络地址加载 Worker 脚本」这件事本身。同一页面里 Blob URL 建的 Worker 74ms 就 READY | `bridge.js` 的 `bootViaBlob()`：直连秒失败且 message 为空时，改走 Blob（importScripts 重写为绝对 URL）；e2e 第 13 节 6 项断言 |
+| 2026-11-29 | 棋盘画成方格，棋子像摆在方框里（用户指出"和传统棋盘不一样"） | ①`#board-container` 宽高都取 `--board-size`（正方形），但里面是 9×10 网格 → 格子被压扁、不再是正方形，「交点」也就不在格子中心 ②每格还画 `border:1px solid` ③高亮用内联方形背景色 ④落子提示点 `position:absolute` 没给 left/top，在 flex 容器里落到格子左上角 | 棋盘改 9:10（新增 `--board-height`）、线条独立 SVG 层（30 条线：10 横 + 16 竖段 + 4 九宫斜线）、格子去边框、高亮改圆形伪元素、提示点显式居中；e2e 第 14 节 21 项断言 |
 
 ## 6. 已知未做的事
 

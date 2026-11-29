@@ -320,15 +320,82 @@ async function main() {
   ok(started[0] && started[0].side === 'b', '沿用当时的执子方（黑方）');
   ok($('board-options').classList.contains('hide'),
      '确认开局后才收起菜单面板');
-  // 提示语延后 900ms 才出（开局流程会立刻覆盖状态条），这里等足
-  await new Promise((r) => setTimeout(r, 1100));
-  ok(/三个月前/.test($('elder-status').textContent),
+  /*
+   * 「跟谁下」必须是常驻说明条，不能走状态条。
+   * 状态条会被"轮到X方走子""引擎思考中"这类高频消息瞬间覆盖 ——
+   * 之前就是塞在状态条里，实测被顶掉，玩家根本不知道自己在下什么局。
+   */
+  var banner = $('elder-past-banner');
+  ok(banner && !banner.classList.contains('hide'), '常驻说明条已显示');
+  ok(banner && /三个月前/.test(banner.textContent),
      '明确告知是多久以前的水平（不能谎称三个月）');
-  ok(/第 2 档/.test($('elder-status').textContent),
-     '提示语带上档位，否则赢了第 2 档会误以为自己进步了');
+  ok(banner && /第 2 档/.test(banner.textContent),
+     '说明条带上档位，否则赢了第 2 档会误以为自己进步了');
+  ok(banner && /初级/.test(banner.textContent),
+     '档位同时给中文名，不只给数字');
 
   E.listGames = origListGames;
   window.onGameStart = realOnGameStart;
+
+  // ---------------------------------------------------------------------
+  section('10. 执子方标签与「点了不走」的反馈');
+  // ---------------------------------------------------------------------
+  /*
+   * 真实事故（Jay 报「黑棋直接不走」）：玩家执黑时，两个徽标写成
+   * 「黑方=AI 先手 / 红方=玩家」，左右颠倒。玩家以为自己是红棋，
+   * 去点红子，而那些子属于电脑 —— 点击被静默忽略，一步都不动。
+   */
+  const appSrc = readFile('js/app.js');
+  ok(/playerSide === COLOR_RED\)[\s\S]{0,80}blackEl\.textContent = '电脑'/.test(appSrc),
+     '玩家执红时：黑方标「电脑」');
+  ok(/else \{[\s\S]{0,120}blackEl\.textContent = '您'[\s\S]{0,80}redEl\.textContent = '电脑先走'/.test(appSrc),
+     '玩家执黑时：黑方标「您」、红方标「电脑先走」（不能左右颠倒）');
+
+  try { window.onGameStart('pve', 'b', 1); } catch (e) { /* jsdom 无 Worker，徽标已先写好 */ }
+  ok($('black-score').textContent === '您', '执黑：黑方徽标是「您」');
+  ok(/电脑/.test($('red-score').textContent), '执黑：红方徽标是电脑');
+
+  try { window.onGameStart('pve', 'r', 1); } catch (e) { /* 同上 */ }
+  ok($('red-score').textContent === '您', '执红：红方徽标是「您」');
+  ok(/电脑/.test($('black-score').textContent), '执红：黑方徽标是电脑');
+
+  // 点对方的棋子必须给话，不能静默 —— 而且根本不该选中
+  const cells2 = doc.querySelectorAll('.xiangqi-cell');
+  cells2[0].dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  ok(/这是电脑的棋/.test($('elder-status').textContent),
+     '点电脑的棋子会明确提示（此前是静默无反应）');
+  ok(/下面/.test($('elder-status').textContent),
+     '提示里说清自己的棋在哪半边（棋盘不翻转，执黑时在上方）');
+  ok(!doc.querySelector('.xiangqi-cell.selected'),
+     '电脑的棋子不会被选中高亮（避免"点了有反应但棋不走"）');
+
+  // ---------------------------------------------------------------------
+  section('11. 引擎异常不再造成死局');
+  // ---------------------------------------------------------------------
+  const bridgeSrc = readFile('js/engines/bridge.js');
+  /*
+   * 曾经的死锁：worker.onerror 只调 failLoad，而 failLoad 开头
+   * `if (runtime.ready) return;` —— 就绪后崩溃时直接返回，
+   * pending 里的搜索永不 settle，界面卡到 45 秒超时才有反应。
+   */
+  ok(/runtime\.ready\)[\s\S]{0,200}settleAll\(runtime, new Error\(message\)\)/.test(bridgeSrc),
+     'Worker 就绪后崩溃会 settle 挂起请求（否则静默死锁）');
+  ok(/settleAll\(runtime, new Error\(message\)\)[\s\S]{0,120}unload\(engineId\)/.test(bridgeSrc),
+     'Worker 崩溃后卸载，下次 load 重新拉起');
+  /*
+   * 电脑走不出有效着法时，以前每个分支只 setStatus 然后 return，
+   * 形成"轮到电脑走、它走不出来、玩家也走不了"的永久死局。
+   */
+  ok(typeof appSrc === 'string' && /function aiFailed/.test(appSrc),
+     '电脑走子失败有统一兜底处理');
+  ok(/aiFailCount <= 2/.test(appSrc), '失败会先自动重试两次');
+  ok(/重新开始/.test(appSrc) && /悔棋/.test(appSrc),
+     '彻底失败时给出人话出路（重新开始 / 悔棋），不留死局');
+  ok(!/引擎返回了无法解析的着法/.test(appSrc),
+     '不再把技术错误原文丢给用户');
+  // 内置引擎不该让用户等 45 秒
+  ok(/WUKONG_TIMEOUT_MS/.test(bridgeSrc) && /timeoutFor/.test(bridgeSrc),
+     '超时按引擎分级（内置引擎不再沿用 45 秒）');
 
   // ---------------------------------------------------------------------
   console.log('\n' + '='.repeat(52));

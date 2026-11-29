@@ -19,7 +19,13 @@
   用法：
     cd app && python server.py
     浏览器打开 http://127.0.0.1:6324/test/smoke.html
-  （必须走 HTTP；file:// 下拿不到 Worker 和跨源隔离环境）
+
+  ⚠️ 本地通过**不算数**，部署后必须在线上地址再跑一遍：
+    https://dong-jay.github.io/xiangqi-elder/test/smoke.html
+  因为线上没有 python server.py 帮忙发 COOP/COEP 头，跨源隔离全靠 sw.js
+  合成响应注入 —— 而 SW 合成的隔离会把同源子资源置于 COEP 审查之下。
+  2026-11-29 的线上瘫痪（引擎 Worker 2 毫秒就被拒）本地完全看不出来。
+  第 0 节就是这条的守门员。
 -->
 <style>
   body { font: 15px/1.6 system-ui, "Microsoft YaHei", sans-serif; margin: 0; padding: 16px; background: #f7f5ef; color: #222; }
@@ -74,6 +80,58 @@
     rowsEl.appendChild(d);
   }
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  /**
+   * 轮询等条件成立，而不是死等固定毫秒数。
+   *
+   * 为什么不能用 wait(3500) 然后断言：这台机器 3.5 秒够了，
+   * 换台慢的机器或线上首屏要额外拉几个文件，就变成**误判**。
+   * 「电脑走没走子」是有明确可观测终态的，等它出现即可。
+   */
+  function waitFor(cond, timeoutMs) {
+    var limit = timeoutMs || 20000;
+    return new Promise(function (resolve) {
+      var t0 = Date.now();
+      (function tick() {
+        var v = false;
+        try { v = !!cond(); } catch (e) { v = false; }
+        if (v) return resolve(true);
+        if (Date.now() - t0 > limit) return resolve(false);
+        setTimeout(tick, 200);
+      })();
+    });
+  }
+
+  /**
+   * 直接验「引擎 Worker 能不能创建」。
+   *
+   * 这一条是 2026-11-29 线上瘫痪事故的守门员：
+   * 跨源隔离由 Service Worker 合成响应注入时，同源 Worker 脚本如果没有
+   * Cross-Origin-Resource-Policy，会被 COEP 拒绝 —— 2 毫秒就报错，
+   * 且 ErrorEvent 的 message 是空字符串。
+   * 本地 server.py 用真实响应头发 COOP/COEP，所以**本地永远测不出来**，
+   * 必须在线上地址跑这个页面才会暴露。
+   */
+  function probeWorker(w) {
+    return new Promise(function (resolve) {
+      var t0 = Date.now(), done = false;
+      function fin(ok, note) {
+        if (done) return; done = true;
+        resolve({ ok: ok, note: note, ms: Date.now() - t0 });
+      }
+      var wk;
+      try { wk = new w.Worker('js/engines/wukong/wukong.worker.js'); }
+      catch (e) { return fin(false, 'new Worker 抛错：' + e.message); }
+      wk.onerror = function (ev) {
+        fin(false, 'Worker 报错：' + (ev.message || '(message 为空，典型是被 COEP 拒绝)'));
+      };
+      wk.onmessage = function (ev) {
+        if (ev.data && ev.data.type === 'READY') fin(true, 'READY');
+      };
+      wk.postMessage({ type: 'INIT_ENGINE' });
+      setTimeout(function () { fin(false, '12 秒未就绪'); }, 12000);
+    });
+  }
 
   function st(d) { return (d.getElementById('elder-status') || {}).textContent || ''; }
   function badge(d, id) { return (d.getElementById(id) || {}).textContent || ''; }
@@ -131,17 +189,24 @@
     var w = f.contentWindow, d = f.contentDocument;
     ok(!!w.Elder && !!w.EngineBridge, '页面与引擎桥已加载');
 
+    // ---- 0. 引擎 Worker 能不能创建（线上瘫痪过的那一条） ----
+    section('0. 引擎 Worker 可用（COEP 下的 CORP 守卫）');
+    var probe = await probeWorker(w);
+    ok(probe.ok, '引擎 Worker 能启动并回 READY' +
+       (probe.ok ? '（' + probe.ms + 'ms）' : ' —— ' + probe.note));
+    ok(w.crossOriginIsolated === true || w.crossOriginIsolated === false,
+       'crossOriginIsolated 可读（当前 ' + String(w.crossOriginIsolated) + '）');
+
     // ---- 1. 执黑开局：标签必须分清谁是谁 ----
     section('1. 执黑开局（电脑先走）');
     click(d, d.getElementById('pvebtn'));
     click(d, d.getElementById('efbtn'));
     click(d, d.querySelector('.level-btn[data-level="1"]'));
-    await wait(3500);
+    var redMoved = await waitFor(function () { return /轮到黑方走子/.test(st(d)); }, 25000);
     ok(badge(d, 'black-score') === '您', '黑方徽标是「您」（执黑时）');
     ok(/电脑/.test(badge(d, 'red-score')), '红方徽标是电脑');
-    var sigBlackGame = boardSig(d);
-    ok(/轮到黑方走子/.test(st(d)), '电脑（红方）已走完第一步，轮到您');
-    ok(!!sigBlackGame, '棋盘已渲染');
+    ok(redMoved, '电脑（红方）已走完第一步，轮到您（当前状态：' + st(d).slice(0, 40) + '）');
+    ok(!!boardSig(d), '棋盘已渲染');
 
     // ---- 2. 点电脑的棋子：要有提示，且不该被选中 ----
     section('2. 点错边的反馈');
@@ -162,9 +227,10 @@
     for (var i = 1; i <= 3; i++) {
       click(d, d.getElementById('restart-btn'));
       var before = boardSig(d);
-      await wait(3000);
-      ok(boardSig(d) !== before || /轮到黑方走子/.test(st(d)),
-         '第 ' + i + ' 局：电脑走子了');
+      var moved = await waitFor(function () {
+        return boardSig(d) !== before || /轮到黑方走子/.test(st(d));
+      }, 25000);
+      ok(moved, '第 ' + i + ' 局：电脑走子了（当前状态：' + st(d).slice(0, 40) + '）');
     }
 
     // ---- 4. 挑战过去的自己 ----
@@ -172,14 +238,17 @@
     click(d, d.getElementById('home-btn'));
     await wait(300);
     click(d, d.getElementById('elder-pastbtn'));
-    await wait(3500);
+    var bnShown = await waitFor(function () {
+      var el = d.getElementById('elder-past-banner');
+      return !!(el && !el.classList.contains('hide'));
+    }, 25000);
     var bn = d.getElementById('elder-past-banner');
-    ok(bn && !bn.classList.contains('hide'), '常驻说明条已显示');
+    ok(bnShown, '常驻说明条已显示');
     ok(bn && /三个月前/.test(bn.textContent), '说明条写明是多久以前');
     ok(bn && /第 1 档/.test(bn.textContent) && /入门/.test(bn.textContent),
        '说明条写明档位（数字 + 中文名）');
     ok(/轮到.*走子/.test(st(d)) || /思考中/.test(st(d)),
-       '状态条仍在工作（没被说明条覆盖）');
+       '状态条仍在工作（没被说明条覆盖）（当前：' + st(d).slice(0, 30) + '）');
 
     // ---- 5. 普通开局应清掉说明条 ----
     section('5. 说明条不串局');

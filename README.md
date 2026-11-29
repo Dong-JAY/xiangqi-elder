@@ -135,7 +135,8 @@ app/
 │   ├── build_wasm.sh       引擎 WASM 构建脚本
 │   └── sync_github.py      走 REST API 的增量同步（git push 失败时的备用通道）
 ├── deploy_github.sh        一键建公开仓库 + 推代码 + 开 Pages
-├── test/                   测试（98 项，见下方「开发」）
+├── AGENTS.md               开发规则（文件地图 / 两层验证 / 设计红线 / 事故记录）
+├── test/                   测试（第一层 116 项 jsdom + 第二层真机冒烟，见下方「开发」）
 └── docs/
     ├── upstream/           底座上游的原始文档（PRD/UI规范/CLAUDE.md）
     └── design/             本项目的方案、使用说明与曝光策划
@@ -156,14 +157,39 @@ app/
 # 本地起服务（必须走 HTTP，file:// 拿不到跨源隔离环境）
 python server.py
 # 打开 http://127.0.0.1:6324/
-
-# 跑测试（首次需要装 jsdom）
-cd test && npm install
-cd .. && bash test/run_tests.sh
 ```
 
-**改代码后注意**：静态资源都带 `?v4` 版本参数。改完记得把版本号往上加一位
-（`index.html`），否则浏览器可能还在用旧缓存。
+### 测试分两层，缺一层就等于没测
+
+**第一层：jsdom（快，可进 CI）**
+
+```bash
+cd test && npm install     # 首次
+cd .. && bash test/run_tests.sh
+# 期望：记谱 32 通过 / 0 失败，端到端 84 通过 / 0 失败
+```
+
+覆盖记谱转换、难度参数、难度调弱算法，以及对 DOM 结构与关键逻辑的断言。
+
+**第二层：真浏览器冒烟（慢，但只有它能验核心行为）**
+
+```bash
+python server.py           # 同上，先把服务起起来
+# 浏览器打开 http://127.0.0.1:6324/test/smoke.html
+# 期望：页面顶部绿底 PASS 16，标签页标题为 "PASS 16 · 真机冒烟 · 老将"
+```
+
+它用 iframe 加载真的 `index.html`，点真的按钮、等真的引擎走子。**这一层不能省**，
+因为 jsdom 没有 Web Worker、没有 IndexedDB、没有布局引擎（`offsetParent` 恒为 null），
+"电脑到底会不会走子""点了按钮有没有反应"这类问题在第一层**永远测不出来**——
+测出来的只是一堆 `setTimeout` 的假通过。
+
+> 真实教训：曾经第一层 98 项全绿，但线上点"挑战过去的自己"是死按钮、执黑时电脑不走子。
+> 原因就是缺了第二层。详见 `AGENTS.md` 的事故记录。
+
+**改代码后注意**：静态资源都带 `?v6` 版本参数。改完记得把版本号往上加一位
+（`index.html`），否则浏览器可能还在用旧缓存。`sw.js` 故意不缓存 HTML/CSS/JS
+（见下方说明），所以升版本号是唯一需要的动作。
 
 **动 Service Worker 前必读**：`sw.js` 同时负责跨源隔离（COOP/COEP）和离线缓存，
 两者必须在**同一个** Worker 里——浏览器同一 scope 只能有一个 active Service Worker，

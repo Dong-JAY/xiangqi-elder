@@ -158,6 +158,26 @@
     el.dispatchEvent(new d.defaultView.MouseEvent('click', { bubbles: true }));
     return true;
   }
+  /*
+   * 「真的看得见」——用真实布局盒判断，而不是类名。
+   *
+   * dispatchEvent 派发的合成点击**对 display:none 的元素照样会触发**，
+   * 真实鼠标却点不到。所以历史上「菜单流转」一直是绿的，真人点
+   * 「和电脑下棋」后却是一片空白、无处可点。这条函数就是那个盲点的守门员。
+   */
+  function shown(d, el) {
+    if (!el) return false;
+    var cs = d.defaultView.getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  /** 两个元素的布局盒是否相交（用来抓「浮层跑到别人头上」这类问题） */
+  function overlap(a, b) {
+    if (!a || !b) return false;
+    var ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+    return !(ra.right < rb.left || ra.left > rb.right || ra.bottom < rb.top || ra.top > rb.bottom);
+  }
   function boardSig(d) {
     var out = [], c = d.querySelectorAll('.xiangqi-cell');
     for (var i = 0; i < c.length; i++) {
@@ -220,7 +240,21 @@
     // ---- 1. 执黑开局：标签必须分清谁是谁 ----
     section('1. 执黑开局（电脑先走）');
     click(d, d.getElementById('pvebtn'));
+    ok(shown(d, d.getElementById('menu-mode-pve')),
+       '点「和电脑下棋」→ 先手面板真的有尺寸（不是只去了类名）');
+    ok(!shown(d, d.getElementById('menu')), '主菜单已收起');
+    /*
+     * 返回按钮曾经是 position:absolute（给旧的「菜单=全屏遮罩」写的），
+     * 菜单改成棋盘下方的普通面板后就跑到页面右上角，压住「您」徽标。
+     * 这里用真实布局盒看它有没有压住别人。
+     */
+    var rbMode = d.querySelector('#menu-mode-pve .returnbtn');
+    ok(shown(d, rbMode), '先手面板的返回按钮有尺寸');
+    ok(!overlap(rbMode, d.getElementById('red-counter')), '返回按钮不压住右上角「您」徽标');
     click(d, d.getElementById('efbtn'));
+    ok(shown(d, d.getElementById('menu-level')), '点「电脑先走」→ 难度面板真的有尺寸');
+    ok(!overlap(d.querySelector('#menu-level .returnbtn'), d.getElementById('red-counter')),
+       '难度面板的返回按钮也不压住徽标');
     click(d, d.querySelector('.level-btn[data-level="1"]'));
     var redMoved = await waitFor(function () { return /轮到黑方走子/.test(st(d)); }, 25000);
     ok(badge(d, 'black-score') === '您', '黑方徽标是「您」（执黑时）');
@@ -275,7 +309,9 @@
     click(d, d.getElementById('home-btn'));
     await wait(300);
     click(d, d.getElementById('pvebtn'));
+    ok(shown(d, d.getElementById('menu-mode-pve')), '回首页再进一次：先手面板仍然看得见');
     click(d, d.getElementById('pfbtn'));
+    ok(shown(d, d.getElementById('menu-level')), '回首页再进一次：难度面板仍然看得见');
     click(d, d.querySelector('.level-btn[data-level="1"]'));
     await wait(2000);
     ok(d.getElementById('elder-past-banner').classList.contains('hide'),

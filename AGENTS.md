@@ -33,11 +33,11 @@
 
 ```bash
 # 第 1 层：单元 + DOM（快，jsdom）
-bash test/run_tests.sh          # 期望：32 + 119 全通过
+bash test/run_tests.sh          # 期望：32 + 120 全通过
 
 # 第 2 层：真机冒烟（真浏览器 + 真 Web Worker + 真引擎）
 cd app && python server.py      # 或任意静态服务
-# 浏览器打开 http://127.0.0.1:6324/test/smoke.html → 期望标题显示 PASS 18
+# 浏览器打开 http://127.0.0.1:6324/test/smoke.html → 期望标题显示 PASS 26
 ```
 
 **只跑第 1 层就宣布"修好了"= 违规。**
@@ -77,6 +77,20 @@ self.crossOriginIsolated === true
 
 两边都要绿才算完：smoke.html 覆盖交互与文案，首页直开覆盖隔离环境下的引擎启动。
 
+### 3.1.3 显隐断言必须验「真的看得见」，不能只验类名
+
+`classList.contains('hide')` **证明不了任何事**。元素可能是
+`display:none`（自己没被藏，但基础样式就藏着）、可能 `height:0`、
+可能被祖先 `.hide` 罩住、可能被别的浮层盖在每个像素上。
+
+- jsdom 层：用 `visible(el)`（查 `getComputedStyle` + 走祖先链找 `.hide`）
+- 真浏览器层：用 `shown(d, el)`（`display` + 真实 `getBoundingClientRect` 有尺寸）
+- 位置类问题再加 `overlap(a, b)` 判相交
+
+**合成点击骗得过测试，骗不过用户**：`dispatchEvent` / `el.click()`
+对 `display:none` 的元素照样触发处理器，真实鼠标点不到。所以
+「点得到」必须用真实布局盒证明，而不是「点了之后状态变了」。
+
 ### 3.2 改完资源记得升版本号
 
 `index.html` 里所有 `?vN` 一起加一。SW 不缓存 JS/CSS，靠这个参数让老用户拿到新代码。
@@ -107,6 +121,8 @@ self.crossOriginIsolated === true
 | 「跟谁下」这类背景信息用常驻条，不用状态条 | 状态条会被「轮到X方走子」「引擎思考中」瞬间覆盖 |
 | 电脑走子失败不许留死局 | 以前各分支只 `setStatus` 后 return → 轮到电脑走、它走不出来、玩家也走不了 |
 | 技术术语不进主界面 | 深度/节点/NPS/评估分 一律藏进折叠面板 |
+| 菜单层显示靠 `.hide` 类 + CSS 兜底，两处必须成对 | `.board-option-type` 基础是 `display:none`，只给 `#menu` 开了 `display:flex`；其余层去掉 `.hide` 仍是隐形 → 点「和电脑下棋」后一片空白、主功能走不下去 |
+| 绝对定位的浮层在改成流式布局后必须一并改 | `.returnbtn` 的 `position:absolute; top/right` 是给旧「菜单=全屏遮罩」写的；面板改成 `static` 后它跑到页面右上角，压住「您」徽标 |
 
 ## 5. 事故记录（别重复）
 
@@ -117,6 +133,8 @@ self.crossOriginIsolated === true
 | 2026-11-29 | 线上"引擎 Worker 出错"、电脑一步不走（本地全绿） | GitHub Pages 不发 COOP/COEP，隔离由 SW 合成响应注入；SW 合成的隔离使同源子资源处于 COEP 审查下，Worker 脚本没有 CORP 头 → **2 毫秒同步失败，ErrorEvent.message 为空**。`server.py` 用真实响应头发头，所以本地永远复现不了 | `sw.js` 的 `withCorp()`；e2e 第 12 节 8 项断言；`smoke.html` 第 0 节（**必须线上跑**） |
 | 2026-11-29 | 补了 CORP 后 Worker 仍被拒（第二次尝试失败） | 实测 CORP 头确实到达浏览器（fetch 能读到），但 Worker 照样 3ms 被拒。真正被拒的是「从网络地址加载 Worker 脚本」这件事本身。同一页面里 Blob URL 建的 Worker 74ms 就 READY | `bridge.js` 的 `bootViaBlob()`：直连秒失败且 message 为空时，改走 Blob（importScripts 重写为绝对 URL）；e2e 第 13 节 6 项断言 |
 | 2026-11-29 | 棋盘画成方格，棋子像摆在方框里（用户指出"和传统棋盘不一样"） | ①`#board-container` 宽高都取 `--board-size`（正方形），但里面是 9×10 网格 → 格子被压扁、不再是正方形，「交点」也就不在格子中心 ②每格还画 `border:1px solid` ③高亮用内联方形背景色 ④落子提示点 `position:absolute` 没给 left/top，在 flex 容器里落到格子左上角 | 棋盘改 9:10（新增 `--board-height`）、线条独立 SVG 层（30 条线：10 横 + 16 竖段 + 4 九宫斜线）、格子去边框、高亮改圆形伪元素、提示点显式居中；e2e 第 14 节 21 项断言 |
+| 2026-12-11 | **「和电脑下棋」点下去卡死，主功能完全走不下去**（线上 v8，从 11-27 第一版起就存在） | `.board-option-type{display:none}` 把全部菜单层默认藏死，只有 `#menu` 另写了 `display:flex`。`#menu-mode-pve`（选先手）与 `#menu-level`（选难度）永远是 `none`：JS 的 `classList.remove('hide')` 只改类名。点「和电脑下棋」把 `#menu` 收起后，该出现的面板一片空白 → 没菜单可点、也没有下一步 | `elder.css` 加 `.board-option-type:not(.hide){display:flex}`；e2e 第 3 节改用 `visible()`；`smoke.html` 新增 `shown()`/`overlap()` 共 8 项真布局断言 |
+| 2026-12-11 | 返回按钮跑到页面右上角，压住「您」徽标（上一行的修复把它暴露出来的旧问题） | `.returnbtn` 是 `position:absolute; top:12px; right:12px`，给旧「菜单=全屏遮罩」写的；`#board-options` 改成 `static` 流式面板后，绝对定位找不到面板当参照物 | 改成 `position:static` + `margin:12px auto 0`，作面板内最后一项居中排在选项卡片下方；`smoke.html` 用 `overlap()` 断言不压徽标 |
 
 ## 6. 已知未做的事
 

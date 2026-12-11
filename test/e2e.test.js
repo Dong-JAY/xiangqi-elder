@@ -161,13 +161,22 @@ async function main() {
 
   section('3. 菜单流转');
   // ---------------------------------------------------------------------
+  /*
+   * 这里必须用 visible()（查计算样式）而不是 classList.contains('hide')。
+   *
+   * 上一版只断言类名，于是放过了主功能走不下去的缺陷：.board-option-type 的
+   * 基础规则是 display:none，只有 #menu 另写了 display:flex。类名去掉了、
+   * 元素仍然隐形，测试全绿而真人点「和电脑下棋」后菜单一片空白、无处可点。
+   * 「类名改了」不等于「用户看得见」——这条以后所有显隐断言都按此办理。
+   */
   $('pvebtn').click();
-  ok(!$('menu-mode-pve').classList.contains('hide'), '点「和电脑下棋」→ 先手菜单出现');
-  ok($('menu').classList.contains('hide'), '主菜单已隐藏');
+  ok(visible($('menu-mode-pve')), '点「和电脑下棋」→ 先手菜单真的显示出来');
+  ok(!visible($('menu')), '主菜单已隐藏');
 
   $('pfbtn').click();
-  ok(!$('menu-level').classList.contains('hide'), '点「我先走」→ 难度菜单出现');
-  ok($('menu-mode-pve').classList.contains('hide'), '先手菜单已隐藏');
+  ok(visible($('menu-level')), '点「我先走」→ 难度菜单真的显示出来');
+  ok(!visible($('menu-mode-pve')), '先手菜单已隐藏');
+  ok(visible(doc.querySelector('.level-btn[data-level="3"]')), '难度按钮真的可见（看得见才点得着）');
 
   section('4. 中文记谱');
   // ---------------------------------------------------------------------

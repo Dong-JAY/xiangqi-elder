@@ -298,6 +298,21 @@ button, .board-option-type-btn {
   background: transparent;
 }
 
+/*
+ * 去掉 .hide 的菜单层必须真正显示出来。
+ *
+ * 原来只给 #menu 写了 display:flex，于是 #menu-mode-pve（选先手）与
+ * #menu-level（选难度）被上面那条 .board-option-type{display:none} 永久藏死：
+ * JS 的 classList.remove('hide') 只改了类名，display 仍是 none。
+ * 症状——点「和电脑下棋」把 #menu 收起后，本该出现的先手面板一片空白，
+ * 用户既没有菜单可点、也没有下一步，卡死在首屏。
+ *
+ * 用 :not(.hide) 提高特异性（0,2,0），压过上面的 .board-option-type（0,1,0）。
+ */
+.board-option-type:not(.hide) {
+  display: flex;
+}
+
 /* #menu 默认可见；其余靠 .hide 控制。
    注意：#menu 的 display 不能加 !important，否则会盖掉 .hide 的 display:none。 */
 #menu {
@@ -387,18 +402,25 @@ button, .board-option-type-btn {
   margin-top: 10px;
 }
 
-/* 返回按钮：浮在面板上方，不遮挡内容 */
+/* 返回按钮。
+ *
+ * 原来写的是 position:absolute; top:12px; right:12px —— 那是给底座
+ * 「菜单是全屏遮罩」的布局写的：绝对定位相对整个遮罩，正好落在遮罩右上角。
+ * 适老结构把菜单改成棋盘下方的普通面板 (#board-options 是 static) 之后，
+ * 这个绝对定位找不到面板当参照，就跑到页面右上角，把「您」徽标盖住了。
+ *
+ * 改成普通流式元素：作为面板里的最后一项，居中排在选项卡片下方，
+ * 既不会盖住任何东西，也不用跟任何一层猜参照物。
+ */
 .returnbtn {
   background: #ffffff;
   border: 2px solid #b9b2a0;
   color: var(--color-text-main);
   width: 56px;
   height: 56px;
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  bottom: auto;
-  z-index: 5;
+  position: static;
+  margin: 12px auto 0;
+  z-index: auto;
 }
 
 /* ==========================================================================
